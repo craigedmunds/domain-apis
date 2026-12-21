@@ -134,6 +134,47 @@ jobs:
       - name: Build and push multi-arch image
         run: task domain:docker:build
 
+  domain-api-acceptance-tests:
+    name: Domain API Acceptance Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Install Task
+        uses: arduino/setup-task@v2
+
+      # docker-compose.yml's envoy proxies use `logging: driver: loki` and
+      # depend on the lgtm service - the Loki Docker logging plugin isn't
+      # preinstalled on GitHub-hosted runners, so every proxy (including the
+      # one the acceptance tests actually talk to) would otherwise fail to
+      # start.
+      - name: Install Loki Docker logging plugin
+        run: docker plugin install grafana/loki-docker-driver:3.7.0-amd64 --alias loki --grant-all-permissions
+
+      - name: Start the VPD Domain API docker-compose stack
+        run: task vpd:stack:up
+
+      - name: Wait for domain-api-internal to become healthy
+        run: task vpd:stack:wait
+
+      - name: Install acceptance test dependencies
+        run: task test:acceptance:domain-api:install
+
+      - name: Run acceptance tests
+        run: task test:acceptance:domain-api
+        env:
+          CI: true
+
+      - name: Dump stack logs on failure
+        if: failure()
+        run: task vpd:stack:logs
+
+      - name: Stop the VPD Domain API docker-compose stack
+        if: always()
+        run: task vpd:stack:down
+
   discover-transformers:
     name: Discover Transformer Modules
     runs-on: ubuntu-latest
