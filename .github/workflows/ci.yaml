@@ -134,21 +134,39 @@ jobs:
       - name: Build and push multi-arch image
         run: task domain:docker:build
 
+  discover-transformers:
+    name: Discover Transformer Modules
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.discover.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Discover transformer modules
+        id: discover
+        run: |
+          cd specs/vaping-duty/domain/platform/lib/transformers
+          modules=()
+          for dir in */; do
+            name="${dir%/}"
+            # "common" holds shared source compiled into other modules'
+            # tests, not a module in its own right.
+            if [ "$name" = "common" ] || [ ! -f "$name/build.gradle" ]; then
+              continue
+            fi
+            modules+=("$name")
+          done
+          json=$(printf '%s\n' "${modules[@]}" | jq -R . | jq -sc .)
+          echo "Discovered: $json"
+          echo "matrix=$json" >> "$GITHUB_OUTPUT"
+
   groovy-tests:
     name: Groovy Transformer Tests
+    needs: discover-transformers
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        transformer:
-          - body-utils
-          - store-request-builder
-          - validation-error-builder
-          - submission-return-response-builder
-          - sparse-fieldsets
-          - dds-assertion-builder
-          - dds-wss4j-pipeline
-          - dds-limit-request-builder
-          - dds-limit-response-parser
+        transformer: ${{ fromJson(needs.discover-transformers.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
 

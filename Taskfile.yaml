@@ -467,7 +467,13 @@ tasks:
     dir: specs/vaping-duty/domain/platform/lib/transformers
     cmds:
       - |
-        for name in body-utils store-request-builder validation-error-builder submission-return-response-builder sparse-fieldsets dds-assertion-builder dds-wss4j-pipeline dds-limit-request-builder dds-limit-response-parser; do
+        for dir in */; do
+          name="${dir%/}"
+          # "common" holds shared source compiled into other modules'
+          # tests, not a module in its own right.
+          if [ "$name" = "common" ] || [ ! -f "$name/build.gradle" ]; then
+            continue
+          fi
           echo "=== Testing $name ==="
           extra_mounts=()
           case "$name" in
