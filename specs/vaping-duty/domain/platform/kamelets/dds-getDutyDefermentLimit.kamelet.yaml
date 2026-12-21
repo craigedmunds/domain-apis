@@ -32,13 +32,16 @@ spec:
     from:
       uri: kamelet:source
       steps:
-        # Bridge the kamelet's own template property into a header - {{ }}
-        # is pure text substitution at template-instantiation time, so this
-        # is the one declarative (non-Groovy) step needed before a plain
-        # Processor bean can read the value via exchange.message.getHeader(...).
+        # Bridge the parent route's exchange property into a header for the
+        # Processor bean to read. Deliberately NOT using the kamelet's own
+        # double-curly-brace template property here - that substitution
+        # goes through Camel's kamelet-properties overlay, which is prone to
+        # a one-call-behind race when the same kamelet route id is invoked
+        # back-to-back with different values via toD. exchangeProperty is
+        # read directly off this specific Exchange, with no shared state.
         - setHeader:
             name: vpdApprovalNumber
-            constant: "{{vpdApprovalNumber}}"
+            simple: "${exchangeProperty.vpdApprovalNumber}"
         - process:
             ref: ddsLimitRequestBuilder
         - setHeader:

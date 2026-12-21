@@ -971,6 +971,150 @@ describe('VPD Domain API', () => {
   });
 
   // ==========================================================================
+  // Duty Deferment Service (DDS) - SOAP + WS-Security SAML
+  // Orchestration: excise validation → DDS CheckDutyDefermentAccount (WSS4J
+  // pipeline) + DDS GetDutyDefermentLimit (manual OpenSAML, no WSS4J) → tax-
+  // platform store. Both DDS calls sign a fresh SAML 2.0 assertion per
+  // request and dds-mock-internal verifies the signature for real - nothing
+  // here is mocked at the SOAP/security layer.
+  // ==========================================================================
+
+  describe('Duty Deferment Service (DDS)', () => {
+    // dds-mock-internal derives a distinct limit/available per approval
+    // number (any syntactically valid VPD[0-9]{6}) instead of returning one
+    // hardcoded fixture - see DdsMockServer.java's limitFor/availableFor.
+    // Mirroring the exact same formula here lets every test assert the
+    // precise value expected for ITS OWN approval number, so a request that
+    // reaches the mock carrying the WRONG id (e.g. a stale value from a
+    // previous call) fails with a visibly wrong number instead of just a
+    // binary known/unknown flip.
+    const isKnownApproval = (vpdApprovalNumber: string): boolean => /^VPD\d{6}$/.test(vpdApprovalNumber);
+
+    const limitFor = (vpdApprovalNumber: string): number => {
+      const suffix = Number(vpdApprovalNumber.slice(3));
+      return 10_000 + (suffix % 90_000);
+    };
+
+    const availableFor = (limit: number, vpdApprovalNumber: string): number => {
+      const suffix = Number(vpdApprovalNumber.slice(3));
+      const drawn = suffix % 20_000;
+      return Math.max(limit - drawn, 0);
+    };
+
+    const money = (n: number): string => n.toFixed(2);
+
+    const expectedDutyDeferment = (vpdApprovalNumber: string, dutyAmount: number) => {
+      const known = isKnownApproval(vpdApprovalNumber);
+      const limit = known ? limitFor(vpdApprovalNumber) : 0;
+      const available = known ? availableFor(limit, vpdApprovalNumber) : 0;
+      return {
+        eligible: known && dutyAmount <= limit,
+        accountStatus: known ? 'ACTIVE' : 'UNKNOWN',
+        limit: known ? money(limit) : '0',
+        available: known ? money(available) : '0',
+        currency: 'GBP',
+      };
+    };
+
+    // Fixed totalDutyDue from excise-mock-internal's canned validation
+    // response - every submission in this describe block sees this amount.
+    const DUTY_AMOUNT = 12345.67;
+
+    const buildSubmission = (vpdApprovalNumber: string, periodKey = '24A1') => ({
+      vpdApprovalNumber,
+      periodKey,
+      basicInformation: {
+        returnType: 'ORIGINAL',
+        submittedBy: { type: 'ORG', name: 'Example Vapes Ltd' },
+      },
+      dutyProducts: [],
+    });
+
+    const postSubmission = (vpdApprovalNumber: string, periodKey = '24A1') => {
+      const idempotencyKey = `dds-test-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      return apiFetch(`${DOMAIN_API_URL}/duty/vpd/submission-returns/v1`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Idempotency-Key': idempotencyKey,
+          'X-Correlation-Id': generateCorrelationId(),
+        },
+        body: JSON.stringify(buildSubmission(vpdApprovalNumber, periodKey)),
+      });
+    };
+
+    it('should report a per-account duty deferment limit for a known VPD approval number', async () => {
+      if (!apiAvailable) return;
+
+      const vpdApprovalNumber = 'VPD123456';
+      const response = await postSubmission(vpdApprovalNumber);
+      expect(response.status).toBe(201);
+
+      const body = await response.json();
+      expect(body.dutyDeferment).toEqual(expectedDutyDeferment(vpdApprovalNumber, DUTY_AMOUNT));
+    }, TIMEOUT_MS);
+
+    it('should report no duty deferment account for a syntactically invalid approval number', async () => {
+      if (!apiAvailable) return;
+
+      const vpdApprovalNumber = 'NOT-A-VPD-NUMBER';
+      const response = await postSubmission(vpdApprovalNumber);
+      expect(response.status).toBe(201);
+
+      const body = await response.json();
+      expect(body.dutyDeferment).toEqual(expectedDutyDeferment(vpdApprovalNumber, DUTY_AMOUNT));
+    }, TIMEOUT_MS);
+
+    it('should sign and verify a fresh SAML assertion on every call without failures across repeated requests', async () => {
+      if (!apiAvailable) return;
+
+      // Each call builds and signs a brand-new assertion on both DDS
+      // operations; this guards against intermittent signing/verification
+      // failures that a single request wouldn't catch.
+      const vpdApprovalNumber = 'VPD123456';
+      for (let i = 0; i < 3; i++) {
+        const response = await postSubmission(vpdApprovalNumber);
+        expect(response.status).toBe(201);
+        const body = await response.json();
+        expect(body.dutyDeferment).toEqual(expectedDutyDeferment(vpdApprovalNumber, DUTY_AMOUNT));
+      }
+    }, TIMEOUT_MS * 3);
+
+    it('should use the correct VPD approval number for each call when consecutive requests use different numbers', async () => {
+      if (!apiAvailable) return;
+
+      // Regression test for a bug where the SOAP request sent to DDS carried
+      // the PREVIOUS call's vpdApprovalNumber instead of the current one -
+      // the toD kamelet invocation lagged by exactly one request. A test
+      // that only ever reused the same approval number (as every other test
+      // in this file still does, outside this block) could never catch
+      // this, since the "stale" value and the "current" value were always
+      // identical by coincidence.
+      //
+      // Each of these five IDs has a genuinely different, deterministically
+      // derived limit/available (see expectedDutyDeferment above), so a
+      // one-call lag doesn't just flip a boolean - it produces a visibly
+      // wrong limit/available pair that can't be confused with the correct
+      // answer for any other ID in the sequence.
+      const sequence = ['VPD100001', 'VPD254321', 'VPD399999', 'VPD400000', 'VPD512345'];
+
+      for (const vpdApprovalNumber of sequence) {
+        const response = await postSubmission(vpdApprovalNumber);
+        expect(response.status).toBe(201);
+
+        const body = await response.json();
+        expect(body.vpdApprovalNumber, 'request echoed back approval number').toBe(vpdApprovalNumber);
+
+        const expected = expectedDutyDeferment(vpdApprovalNumber, DUTY_AMOUNT);
+        expect(
+          body.dutyDeferment,
+          `expected dutyDeferment for ${vpdApprovalNumber} to be ${JSON.stringify(expected)}, got ${JSON.stringify(body.dutyDeferment)}`
+        ).toEqual(expected);
+      }
+    }, TIMEOUT_MS * 5);
+  });
+
+  // ==========================================================================
   // OpenAPI Server Dropdown URLs
   // ==========================================================================
 

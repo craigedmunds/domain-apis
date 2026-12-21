@@ -228,13 +228,41 @@ public class DdsMockServer {
         return nodes.getLength() > 0 ? nodes.item(0).getTextContent() : null;
     }
 
+    // Any syntactically valid VPD approval number (matches the project's own
+    // documented VPD[0-9]{6} pattern) is a "known" account - not just one
+    // hardcoded fixture. This lets tests exercise many distinct accounts and
+    // verify the exact value that reaches this mock for each one, rather
+    // than only being able to distinguish "the one magic ID" from "anything
+    // else", which can't catch a request carrying the wrong ID if that ID
+    // also happens to be "known".
+    private static boolean isKnownApproval(String vpdApprovalNumber) {
+        return vpdApprovalNumber != null && vpdApprovalNumber.matches("VPD\\d{6}");
+    }
+
+    // Deterministic per-account limit derived from the approval number's own
+    // numeric suffix, in the range 10,000.00 - 99,999.00.
+    private static BigDecimal limitFor(String vpdApprovalNumber) {
+        long suffix = Long.parseLong(vpdApprovalNumber.substring(3));
+        long pounds = 10_000 + (suffix % 90_000);
+        return new BigDecimal(pounds).setScale(2);
+    }
+
+    // Deterministic "amount already drawn down" (0.00 - 19,999.00), so
+    // available = limit - drawn, floored at zero.
+    private static BigDecimal availableFor(BigDecimal limit, String vpdApprovalNumber) {
+        long suffix = Long.parseLong(vpdApprovalNumber.substring(3));
+        BigDecimal drawn = new BigDecimal(suffix % 20_000).setScale(2);
+        BigDecimal available = limit.subtract(drawn);
+        return available.max(BigDecimal.ZERO).setScale(2);
+    }
+
     private static String handleCheckDutyDefermentAccount(Element request) {
         String vpdApprovalNumber = textOf(request, "vpdApprovalNumber");
         String dutyAmountStr = textOf(request, "dutyAmount");
         BigDecimal dutyAmount = dutyAmountStr != null ? new BigDecimal(dutyAmountStr) : BigDecimal.ZERO;
 
-        boolean known = "VPD123456".equals(vpdApprovalNumber);
-        BigDecimal limit = known ? new BigDecimal("50000.00") : BigDecimal.ZERO;
+        boolean known = isKnownApproval(vpdApprovalNumber);
+        BigDecimal limit = known ? limitFor(vpdApprovalNumber) : BigDecimal.ZERO;
         boolean eligible = known && dutyAmount.compareTo(limit) <= 0;
 
         return soapEnvelope("""
@@ -256,9 +284,9 @@ public class DdsMockServer {
 
     private static String handleGetDutyDefermentLimit(Element request) {
         String vpdApprovalNumber = textOf(request, "vpdApprovalNumber");
-        boolean known = "VPD123456".equals(vpdApprovalNumber);
-        BigDecimal limit = known ? new BigDecimal("50000.00") : BigDecimal.ZERO;
-        BigDecimal available = known ? new BigDecimal("37654.33") : BigDecimal.ZERO;
+        boolean known = isKnownApproval(vpdApprovalNumber);
+        BigDecimal limit = known ? limitFor(vpdApprovalNumber) : BigDecimal.ZERO;
+        BigDecimal available = known ? availableFor(limit, vpdApprovalNumber) : BigDecimal.ZERO;
 
         return soapEnvelope("""
             <tns:GetDutyDefermentLimitResponse xmlns:tns="%s">

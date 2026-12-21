@@ -59,9 +59,17 @@ spec:
                 el.setTextContent(value as String)
                 request.appendChild(el)
               }
-              addChild("vpdApprovalNumber", "{{vpdApprovalNumber}}")
-              addChild("customerId", "{{customerId}}")
-              addChild("dutyAmount", "{{dutyAmount}}")
+              // Deliberately reading these off the Exchange directly rather
+              // than via the kamelet's own double-curly-brace template
+              // properties - that substitution goes through Camel's
+              // kamelet-properties overlay, which is prone to a
+              // one-call-behind race when the same kamelet route id is
+              // invoked back-to-back with different values via toD.
+              // exchange.getProperty reads this specific Exchange, with no
+              // shared state.
+              addChild("vpdApprovalNumber", exchange.getProperty("vpdApprovalNumber"))
+              addChild("customerId", exchange.getProperty("customerId"))
+              addChild("dutyAmount", exchange.getProperty("dutyAmount"))
 
               return new CxfPayload([], [request])
         - setHeader:
