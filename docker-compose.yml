@@ -47,6 +47,10 @@ services:
     volumes:
       - ./specs/vaping-duty/domain/platform/routes:/routes:ro
       - ./specs/vaping-duty/domain/platform/kamelets:/kamelets:ro
+    environment:
+      - EXCISE_URL=http://excise-proxy:4010
+      - CUSTOMER_URL=http://customer-proxy:4010
+      - TAX_PLATFORM_URL=http://tax-platform-proxy:4010
     networks:
       - domain-api-network
     depends_on:
@@ -188,7 +192,7 @@ services:
     networks:
       - domain-api-network
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"require('http').get('http://127.0.0.1:4010/customers/CUST789', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))\""]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:4010/customers/CUST789 || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -206,7 +210,7 @@ services:
     networks:
       - domain-api-network
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"require('http').get('http://127.0.0.1:4010/submissions/vpd/ACK-2026-01-26-000123', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))\""]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:4010/submissions/vpd/ACK-2026-01-26-000123 || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
