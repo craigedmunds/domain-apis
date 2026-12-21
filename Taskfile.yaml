@@ -469,15 +469,26 @@ tasks:
   # VPD Domain API docker-compose stack lifecycle - used by CI to run the
   # acceptance tests above against the real stack (see .github/workflows/ci.yaml)
   vpd:stack:up:
-    desc: Start the VPD Domain API docker-compose stack
+    desc: Start the VPD Domain API docker-compose stack (excludes the unused Java DSL variant)
     cmds:
-      # Deliberately not passing --build: domain-api-java-internal's build
-      # context is pinned to platforms: [linux/arm64] (built for local Mac
-      # dev use) and fails with "exec format error" on amd64 CI runners.
-      # Without --build, compose just pulls its published
-      # ghcr.io/craigedmunds/vpd-domain-api-java:latest image instead - that
-      # service isn't exercised by the acceptance tests anyway.
-      - docker compose up -d
+      # Deliberately not bringing up domain-api-java-internal/java-proxy -
+      # that's the Java DSL equivalent of domain-api-internal, not exercised
+      # by the acceptance tests at all. Its image
+      # (ghcr.io/craigedmunds/vpd-domain-api-java:latest) can't be pulled in
+      # CI ("denied", GHCR package visibility), and its build context is
+      # pinned to platforms: [linux/arm64] (built for local Mac dev use),
+      # which fails with "exec format error" on amd64 CI runners - compose
+      # falls back to that build when the pull is denied, so this service
+      # can't come up in CI either way. docs/otel-collector/k6 are likewise
+      # unused here. lgtm isn't listed explicitly but still comes up
+      # automatically - every proxy below depends_on it.
+      - >
+        docker compose up -d
+        domain-api-internal domain-api-proxy
+        excise-mock-internal excise-proxy
+        customer-mock-internal customer-proxy
+        tax-platform-mock-internal tax-platform-proxy
+        dds-mock-internal dds-proxy
 
   vpd:stack:wait:
     desc: Wait for the VPD domain-api-internal container to become healthy
