@@ -212,6 +212,32 @@ services:
       retries: 5
       start_period: 15s
 
+  # Duty Deferment Service (DDS) mock - plain JBang + OpenSAML, NOT WireMock.
+  # WireMock can only pattern-match XML; this mock actually decodes and
+  # cryptographically verifies the WS-Security SAML assertion the Domain API
+  # attaches (signature, Conditions, Issuer), proving the wire format is
+  # correct regardless of which Camel-side mechanism produced it.
+  # See specs/vaping-duty/mocks/dds/README.md.
+  dds-mock-internal:
+    image: apache/camel-jbang:4.24.0
+    container_name: vpd-dds-mock-internal
+    entrypoint: jbang
+    command: run --repos=https://build.shibboleth.net/maven/releases/ /mocks/DdsMockServer.java
+    volumes:
+      - ./specs/vaping-duty/mocks/dds:/mocks:ro
+      - dds-jbang-cache:/root
+    environment:
+      - DDS_TRUST_CERT=/mocks/keys/dds-client-signing.crt
+      - DDS_EXPECTED_ISSUER=https://domain-api.poc/dds-client
+    networks:
+      - domain-api-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+
   # =============================================================================
   # Logging Proxies (Envoy) - External access with tracing
   # =============================================================================
@@ -276,6 +302,27 @@ services:
       options:
         loki-url: "http://localhost:3100/loki/api/v1/push"
         loki-external-labels: "service=tax-platform-proxy,job=envoy"
+    networks:
+      - domain-api-network
+
+  dds-proxy:
+    image: envoyproxy/envoy:v1.28-latest
+    container_name: vpd-dds-proxy
+    ports:
+      - "4013:4010"
+      - "9905:9901"
+    volumes:
+      - ./config/envoy/envoy-dds.yaml:/etc/envoy/envoy.yaml:ro
+    depends_on:
+      dds-mock-internal:
+        condition: service_healthy
+      lgtm:
+        condition: service_started
+    logging:
+      driver: loki
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-external-labels: "service=dds-proxy,job=envoy"
     networks:
       - domain-api-network
 
@@ -351,3 +398,8 @@ services:
 networks:
   domain-api-network:
     driver: bridge
+
+volumes:
+  # Caches JBang/Maven downloads for dds-mock-internal (OpenSAML's dependency
+  # tree is heavy) so restarts during development don't re-download every time.
+  dds-jbang-cache:
