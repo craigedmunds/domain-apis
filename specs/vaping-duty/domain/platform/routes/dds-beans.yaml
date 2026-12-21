@@ -1,0 +1,13 @@
+# Registers DdsCxfConfigurer in the global Camel registry so
+# dds-checkDutyDefermentAccount.kamelet.yaml can reference it by name
+# (cxfConfigurer=#bean:ddsCxfConfigurer) from a toD: (dynamic) endpoint.
+#
+# Camel 4.24+ rejects #class: references inside a dynamically-computed URI
+# (toD:, enrich, pollEnrich, recipientList) - the option is only resolved
+# when registered as a named bean (#bean:name) rather than referenced by
+# class (#class:ClassName) directly in the URI. A Kamelet's own "spec:" does
+# not support a beans: section that registers into the global registry, so
+# this lives in its own plain route file instead.
+- beans:
+    - name: ddsCxfConfigurer
+      type: "#class:DdsCxfConfigurer"

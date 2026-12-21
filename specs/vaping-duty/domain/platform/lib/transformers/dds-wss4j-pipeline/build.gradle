@@ -1,0 +1,38 @@
+plugins {
+    // The groovy plugin also joint-compiles plain .java files in the same
+    // source set, so DdsCxfConfigurer.java/DdsSamlCallbackHandler.java get
+    // built and tested the same way as the Groovy transformer modules.
+    id 'groovy'
+}
+
+repositories {
+    mavenCentral()
+    // OpenSAML/Shibboleth stopped publishing to Maven Central after 4.x;
+    // wss4j pulls OpenSAML in transitively.
+    maven { url 'https://build.shibboleth.net/maven/releases/' }
+}
+
+dependencies {
+    implementation 'org.apache.groovy:groovy:4.0.29'
+
+    implementation 'org.apache.camel:camel-cxf-soap:4.24.0'
+    implementation 'org.apache.cxf:cxf-rt-ws-security:4.2.4'
+    implementation 'org.apache.wss4j:wss4j-ws-security-common:4.0.2'
+    implementation 'org.apache.wss4j:wss4j-ws-security-dom:4.0.2'
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testImplementation 'org.mockito:mockito-core:5.11.0'
+}
+
+sourceSets {
+    main {
+        groovy { srcDirs = ['src'] }
+    }
+    test {
+        groovy { srcDirs = ['test'] }
+    }
+}
+
+test {
+    useJUnitPlatform()
+}

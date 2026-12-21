@@ -1,0 +1,49 @@
+plugins {
+    id 'groovy'
+}
+
+repositories {
+    mavenCentral()
+    // OpenSAML/Shibboleth stopped publishing to Maven Central after 4.x -
+    // needed because this module's sourceSet also compiles
+    // DdsAssertionBuilder.groovy (see srcDirs below).
+    maven { url 'https://build.shibboleth.net/maven/releases/' }
+}
+
+dependencies {
+    implementation 'org.apache.groovy:groovy:4.0.29'
+
+    implementation 'org.apache.camel:camel-core:4.24.0'
+    implementation 'org.apache.camel:camel-cxf-soap:4.24.0'
+    implementation 'org.apache.cxf:cxf-core:4.2.4'
+
+    implementation 'org.opensaml:opensaml-core-api:5.2.3'
+    implementation 'org.opensaml:opensaml-core-impl:5.2.3'
+    implementation 'org.opensaml:opensaml-saml-api:5.2.3'
+    implementation 'org.opensaml:opensaml-saml-impl:5.2.3'
+    implementation 'org.opensaml:opensaml-security-api:5.2.3'
+    implementation 'org.opensaml:opensaml-security-impl:5.2.3'
+    implementation 'org.opensaml:opensaml-xmlsec-api:5.2.3'
+    implementation 'org.opensaml:opensaml-xmlsec-impl:5.2.3'
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+}
+
+sourceSets {
+    main {
+        groovy {
+            srcDirs = ['src']
+            // DdsLimitRequestBuilder calls DdsAssertionBuilder directly -
+            // pull its real source in rather than duplicating it, same
+            // pattern as the shared /common test utilities below.
+            srcDirs += ['/dds-assertion-builder-src', '../dds-assertion-builder/src']
+        }
+    }
+    test {
+        groovy { srcDirs = ['test'] }
+    }
+}
+
+test {
+    useJUnitPlatform()
+}

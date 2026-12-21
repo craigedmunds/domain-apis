@@ -1,0 +1,37 @@
+plugins {
+    id 'groovy'
+}
+
+repositories {
+    mavenCentral()
+    // OpenSAML/Shibboleth stopped publishing to Maven Central after 4.x.
+    maven { url 'https://build.shibboleth.net/maven/releases/' }
+}
+
+dependencies {
+    implementation 'org.apache.groovy:groovy:4.0.29'
+
+    implementation 'org.opensaml:opensaml-core-api:5.2.3'
+    implementation 'org.opensaml:opensaml-core-impl:5.2.3'
+    implementation 'org.opensaml:opensaml-saml-api:5.2.3'
+    implementation 'org.opensaml:opensaml-saml-impl:5.2.3'
+    implementation 'org.opensaml:opensaml-security-api:5.2.3'
+    implementation 'org.opensaml:opensaml-security-impl:5.2.3'
+    implementation 'org.opensaml:opensaml-xmlsec-api:5.2.3'
+    implementation 'org.opensaml:opensaml-xmlsec-impl:5.2.3'
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+}
+
+sourceSets {
+    main {
+        groovy { srcDirs = ['src'] }
+    }
+    test {
+        groovy { srcDirs = ['test'] }
+    }
+}
+
+test {
+    useJUnitPlatform()
+}

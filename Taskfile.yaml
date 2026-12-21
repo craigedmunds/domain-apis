@@ -467,11 +467,13 @@ tasks:
     dir: specs/vaping-duty/domain/platform/lib/transformers
     cmds:
       - |
-        for name in body-utils store-request-builder validation-error-builder submission-return-response-builder sparse-fieldsets; do
+        for name in body-utils store-request-builder validation-error-builder submission-return-response-builder sparse-fieldsets dds-assertion-builder dds-wss4j-pipeline dds-limit-request-builder dds-limit-response-parser; do
           echo "=== Testing $name ==="
           docker run --rm \
             -v "$(pwd)/$name:/build" \
             -v "$(pwd)/common:/common:ro" \
+            -v "$(pwd)/dds-assertion-builder/src:/dds-assertion-builder-src:ro" \
+            -v "$(pwd)/../../../../mocks/dds/keys:/dds/keys:ro" \
             -w /build \
             gradle:8.11-jdk21 gradle test --no-daemon
         done

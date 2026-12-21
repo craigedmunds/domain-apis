@@ -65,13 +65,13 @@ spec:
 
               return new CxfPayload([], [request])
         - setHeader:
-            name: operationName
+            name: CamelCxfOperationName
             constant: "CheckDutyDefermentAccount"
         - setHeader:
-            name: operationNamespace
+            name: CamelCxfOperationNamespace
             constant: "http://domain-apis.poc/dds/v1"
         - toD:
-            uri: "cxf://{{env:DDS_URL}}/dds?wsdlURL=file:/dds/dds-api.wsdl&serviceName={http://domain-apis.poc/dds/v1}DutyDefermentService&portName={http://domain-apis.poc/dds/v1}DutyDefermentServicePort&dataFormat=PAYLOAD&cxfConfigurer=#class:DdsCxfConfigurer"
+            uri: "cxf://{{env:DDS_URL}}/dds?wsdlURL=file:/dds/dds-api.wsdl&serviceName={http://domain-apis.poc/dds/v1}DutyDefermentService&portName={http://domain-apis.poc/dds/v1}DutyDefermentServicePort&dataFormat=PAYLOAD&cxfConfigurer=#bean:ddsCxfConfigurer"
         - setBody:
             groovy: |
               import org.apache.camel.component.cxf.common.CxfPayload
