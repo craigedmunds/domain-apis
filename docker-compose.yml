@@ -212,7 +212,12 @@ services:
   customer-mock-internal:
     image: stoplight/prism:latest
     container_name: vpd-customer-mock-internal
-    command: mock -h 0.0.0.0 /specs/customer-api.yaml
+    # --multiprocess=false: Prism's default multiprocess mode forks via
+    # Node's cluster module, which throws "Cannot read properties of
+    # undefined (reading 'isPrimary')" on some constrained container
+    # environments (observed on GitHub Actions runners). Single-process is
+    # fine for a mock server.
+    command: mock -h 0.0.0.0 --multiprocess=false /specs/customer-api.yaml
     volumes:
       - ./specs/vaping-duty/mocks:/specs
     environment:
@@ -230,7 +235,8 @@ services:
   tax-platform-mock-internal:
     image: stoplight/prism:latest
     container_name: vpd-tax-platform-mock-internal
-    command: mock -h 0.0.0.0 /specs/tax-platform-api.yaml
+    # --multiprocess=false: see customer-mock-internal's comment above.
+    command: mock -h 0.0.0.0 --multiprocess=false /specs/tax-platform-api.yaml
     volumes:
       - ./specs/vaping-duty/mocks:/specs
     environment:
