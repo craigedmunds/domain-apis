@@ -1,0 +1,56 @@
+# SOAP + WS-Security + OpenSAML POC - Style 2: manual, no WSS4J
+#
+# Calls the Duty Deferment Service (SOAP) to retrieve the trader's current
+# deferment limit/available balance. Authenticated the same way as
+# dds-checkDutyDefermentAccount.kamelet.yaml (a signed SAML 2.0 assertion in
+# a WS-Security header) but built entirely differently: no WSS4J interceptor,
+# no Java CallbackHandler, no cxfConfigurer. Building and signing the
+# assertion with OpenSAML, wrapping it in a wsse:Security element, and
+# attaching it to the outgoing SOAP message are all done by
+# DdsLimitRequestBuilder.groovy - a registered Processor bean
+# (@BindToRegistry), not inline script in this route.
+#
+# Contrast with dds-checkDutyDefermentAccount.kamelet.yaml, which lets WSS4J's
+# action pipeline do the wiring, driven by a Java CallbackHandler.
+apiVersion: camel.apache.org/v1
+kind: Kamelet
+metadata:
+  name: dds-getDutyDefermentLimit
+  labels:
+    camel.apache.org/kamelet.type: action
+spec:
+  definition:
+    title: DDS - Get Duty Deferment Limit
+    description: Retrieve the trader's duty deferment limit via SOAP (manual WS-Security + OpenSAML, no WSS4J)
+    required:
+      - vpdApprovalNumber
+    properties:
+      vpdApprovalNumber:
+        title: VPD Approval Number
+        type: string
+  template:
+    from:
+      uri: kamelet:source
+      steps:
+        # Bridge the parent route's exchange property into a header for the
+        # Processor bean to read. Deliberately NOT using the kamelet's own
+        # double-curly-brace template property here - that substitution
+        # goes through Camel's kamelet-properties overlay, which is prone to
+        # a one-call-behind race when the same kamelet route id is invoked
+        # back-to-back with different values via toD. exchangeProperty is
+        # read directly off this specific Exchange, with no shared state.
+        - setHeader:
+            name: vpdApprovalNumber
+            simple: "${exchangeProperty.vpdApprovalNumber}"
+        - process:
+            ref: ddsLimitRequestBuilder
+        - setHeader:
+            name: CamelCxfOperationName
+            constant: "GetDutyDefermentLimit"
+        - setHeader:
+            name: CamelCxfOperationNamespace
+            constant: "http://domain-apis.poc/dds/v1"
+        - toD:
+            uri: "cxf://{{env:DDS_URL}}/dds?wsdlURL=file:/dds/dds-api.wsdl&serviceName={http://domain-apis.poc/dds/v1}DutyDefermentService&portName={http://domain-apis.poc/dds/v1}DutyDefermentServicePort&dataFormat=PAYLOAD"
+        - process:
+            ref: ddsLimitResponseParser

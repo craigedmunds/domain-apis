@@ -102,6 +102,27 @@
                   - to: direct:injectResponseHeaders
                   - stop: {}
 
+        # Step 2b: Check duty deferment account via Duty Deferment Service (SOAP)
+        # Demonstrates two styles of WS-Security SAML authentication over SOAP -
+        # see dds-checkDutyDefermentAccount.kamelet.yaml (WSS4J action pipeline)
+        # and dds-getDutyDefermentLimit.kamelet.yaml (manual, no WSS4J).
+        - setProperty:
+            name: dutyAmount
+            groovy: |
+              import groovy.json.JsonSlurper
+              def validation = new JsonSlurper().parseText(exchange.getProperty('exciseValidationResponse', String))
+              return validation.calculations?.totalDutyDue?.amount?.toString() ?: '0'
+
+        - toD:
+            uri: "kamelet:dds-checkDutyDefermentAccount/post-dds-check?vpdApprovalNumber=${exchangeProperty.vpdApprovalNumber}&customerId=${exchangeProperty.customerId}&dutyAmount=${exchangeProperty.dutyAmount}"
+
+        - toD:
+            uri: "kamelet:dds-getDutyDefermentLimit/post-dds-limit?vpdApprovalNumber=${exchangeProperty.vpdApprovalNumber}"
+
+        - log:
+            message: "Duty deferment check - eligible: ${exchangeProperty.ddsCheckResponse[eligible]}, limit: ${exchangeProperty.ddsLimitResponse[limit]}"
+            loggingLevel: INFO
+
         # Step 3: Store submission in tax-platform (validation passed)
         # (see lib/StoreRequestBuilder.groovy)
         - setProperty:
@@ -159,6 +180,9 @@
               def customer = parseProperty(slurper, exchange, 'customerResponse') ?: [:]
               def validation = parseProperty(slurper, exchange, 'exciseValidationResponse') ?: [:]
 
+              def ddsCheck = exchange.getProperty('ddsCheckResponse') ?: [:]
+              def ddsLimit = exchange.getProperty('ddsLimitResponse') ?: [:]
+
               def response = [
                 acknowledgementReference: storeResult.acknowledgementReference,
                 vpdApprovalNumber: exchange.getProperty('vpdApprovalNumber'),
@@ -170,7 +194,14 @@
                   type: customer.type
                 ],
                 calculations: validation.calculations,
-                warnings: validation.warnings ?: []
+                warnings: validation.warnings ?: [],
+                dutyDeferment: [
+                  eligible: ddsCheck.eligible,
+                  accountStatus: ddsCheck.accountStatus,
+                  limit: ddsLimit.limit,
+                  available: ddsLimit.available,
+                  currency: ddsLimit.currency
+                ]
               ]
 
               return JsonOutput.toJson(response)

@@ -7,8 +7,13 @@ vars:
 
 includes:
   # VPD Domain API Java service - multi-arch Docker build via shared workflow
+  # optional: true - libs/workspace-shared is a git submodule pointing at a
+  # separate repo; CI jobs that don't need the `domain:` namespace (e.g. the
+  # acceptance-tests job) shouldn't have to check it out just for Task to
+  # parse this file.
   domain:
     taskfile: libs/workspace-shared/Taskfile.yaml
+    optional: true
     vars:
       APP_NAME: vpd-domain-api-java
       DOCKER_IMAGE_NAME: vpd-domain-api-java
@@ -461,17 +466,92 @@ tasks:
     cmds:
       - npm install
 
+  # VPD Domain API docker-compose stack lifecycle - used by CI to run the
+  # acceptance tests above against the real stack (see .github/workflows/ci.yaml)
+  vpd:stack:up:
+    desc: Start the VPD Domain API docker-compose stack (excludes the unused Java DSL variant)
+    cmds:
+      # Deliberately not bringing up domain-api-java-internal/java-proxy -
+      # that's the Java DSL equivalent of domain-api-internal, not exercised
+      # by the acceptance tests at all. Its image
+      # (ghcr.io/craigedmunds/vpd-domain-api-java:latest) can't be pulled in
+      # CI ("denied", GHCR package visibility), and its build context is
+      # pinned to platforms: [linux/arm64] (built for local Mac dev use),
+      # which fails with "exec format error" on amd64 CI runners - compose
+      # falls back to that build when the pull is denied, so this service
+      # can't come up in CI either way. docs/otel-collector/k6 are likewise
+      # unused here. lgtm isn't listed explicitly but still comes up
+      # automatically - every proxy below depends_on it.
+      - >
+        docker compose up -d
+        domain-api-internal domain-api-proxy
+        excise-mock-internal excise-proxy
+        customer-mock-internal customer-proxy
+        tax-platform-mock-internal tax-platform-proxy
+        dds-mock-internal dds-proxy
+
+  vpd:stack:wait:
+    desc: Wait for the VPD domain-api-internal container to become healthy
+    cmds:
+      - |
+        # Deliberately using jq instead of `docker inspect --format` here -
+        # Task's own templating engine consumes a literal double-curly-brace
+        # Go-template string before the shell ever sees it, silently turning
+        # it into an empty format string.
+        for i in $(seq 1 30); do
+          health=$(docker inspect vpd-domain-api-internal 2>/dev/null | jq -r '.[0].State.Health.Status // "missing"')
+          echo "Attempt $i/30: $health"
+          if [ "$health" = "healthy" ]; then
+            exit 0
+          fi
+          sleep 10
+        done
+        echo "vpd-domain-api-internal did not become healthy in time"
+        docker compose logs domain-api-internal
+        exit 1
+
+  vpd:stack:down:
+    desc: Stop the VPD Domain API docker-compose stack
+    cmds:
+      - docker compose down -v
+
+  vpd:stack:logs:
+    desc: Show logs from the VPD Domain API docker-compose stack
+    cmds:
+      - docker compose logs
+
   # VPD Domain API Library tasks
   vpd:lib:test:
     desc: Run all VPD Domain API library unit tests
     dir: specs/vaping-duty/domain/platform/lib/transformers
     cmds:
       - |
-        for name in body-utils store-request-builder validation-error-builder submission-return-response-builder sparse-fieldsets; do
+        for dir in */; do
+          name="${dir%/}"
+          # "common" holds shared source compiled into other modules'
+          # tests, not a module in its own right.
+          if [ "$name" = "common" ] || [ ! -f "$name/build.gradle" ]; then
+            continue
+          fi
           echo "=== Testing $name ==="
+          extra_mounts=()
+          case "$name" in
+            dds-assertion-builder|dds-wss4j-pipeline)
+              # Tests sign/verify against the POC's test keypair.
+              extra_mounts+=(-v "$(pwd)/../../../../mocks/dds/keys:/dds/keys:ro")
+              ;;
+            dds-limit-request-builder)
+              # Also compiles DdsAssertionBuilder.groovy's real source
+              # (see this module's build.gradle srcDirs) and signs with
+              # the same test keypair.
+              extra_mounts+=(-v "$(pwd)/dds-assertion-builder/src:/dds-assertion-builder-src:ro")
+              extra_mounts+=(-v "$(pwd)/../../../../mocks/dds/keys:/dds/keys:ro")
+              ;;
+          esac
           docker run --rm \
             -v "$(pwd)/$name:/build" \
             -v "$(pwd)/common:/common:ro" \
+            "${extra_mounts[@]}" \
             -w /build \
             gradle:8.11-jdk21 gradle test --no-daemon
         done

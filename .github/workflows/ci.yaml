@@ -60,7 +60,16 @@ jobs:
         run: npm ci
 
       - name: Run unit tests
-        run: npm run test:unit -- --ci --runInBand --testTimeout=60000 --forceExit
+        run: npm run test:unit -- --ci --runInBand --testTimeout=60000 --forceExit --reporters=default --reporters=jest-junit
+        env:
+          JEST_JUNIT_OUTPUT_NAME: unit-junit.xml
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-tests-junit
+          path: reports/unit-junit.xml
 
   integration-tests:
     name: Integration Tests
@@ -78,7 +87,16 @@ jobs:
         run: npm ci
 
       - name: Run integration tests
-        run: npm run test:integration -- --ci --runInBand --testTimeout=120000 --forceExit
+        run: npm run test:integration -- --ci --runInBand --testTimeout=120000 --forceExit --reporters=default --reporters=jest-junit
+        env:
+          JEST_JUNIT_OUTPUT_NAME: integration-junit.xml
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-tests-junit
+          path: reports/integration-junit.xml
 
   build-java:
     name: Build Camel Java DSL Image
@@ -123,6 +141,8 @@ jobs:
 
       - name: Install Task
         uses: arduino/setup-task@v2
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -134,17 +154,92 @@ jobs:
       - name: Build and push multi-arch image
         run: task domain:docker:build
 
+  domain-api-acceptance-tests:
+    name: Domain API Acceptance Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Task
+        uses: arduino/setup-task@v2
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # docker-compose.yml's envoy proxies use `logging: driver: loki` and
+      # depend on the lgtm service - the Loki Docker logging plugin isn't
+      # preinstalled on GitHub-hosted runners, so every proxy (including the
+      # one the acceptance tests actually talk to) would otherwise fail to
+      # start.
+      - name: Install Loki Docker logging plugin
+        run: docker plugin install grafana/loki-docker-driver:3.7.0-amd64 --alias loki --grant-all-permissions
+
+      - name: Start the VPD Domain API docker-compose stack
+        run: task vpd:stack:up
+
+      - name: Wait for domain-api-internal to become healthy
+        run: task vpd:stack:wait
+
+      - name: Install acceptance test dependencies
+        run: task test:acceptance:domain-api:install
+
+      - name: Run acceptance tests
+        run: task test:acceptance:domain-api
+        env:
+          CI: true
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: domain-api-acceptance-tests-junit
+          path: tests/acceptance/domain-api/reports/junit.xml
+
+      - name: Dump stack logs on failure
+        if: failure()
+        run: task vpd:stack:logs
+
+      - name: Stop the VPD Domain API docker-compose stack
+        if: always()
+        run: task vpd:stack:down
+
+  discover-transformers:
+    name: Discover Transformer Modules
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.discover.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Discover transformer modules
+        id: discover
+        run: |
+          cd specs/vaping-duty/domain/platform/lib/transformers
+          modules=()
+          for dir in */; do
+            name="${dir%/}"
+            # "common" holds shared source compiled into other modules'
+            # tests, not a module in its own right.
+            if [ "$name" = "common" ] || [ ! -f "$name/build.gradle" ]; then
+              continue
+            fi
+            modules+=("$name")
+          done
+          json=$(printf '%s\n' "${modules[@]}" | jq -R . | jq -sc .)
+          echo "Discovered: $json"
+          echo "matrix=$json" >> "$GITHUB_OUTPUT"
+
   groovy-tests:
     name: Groovy Transformer Tests
+    needs: discover-transformers
     runs-on: ubuntu-latest
     strategy:
+      # Default fail-fast cancels every other in-progress matrix job the
+      # moment one fails, which also skips their reporting steps (cancelled()
+      # becomes true for them). One module having a transient Maven Central
+      # hiccup shouldn't hide the results for the other 8.
+      fail-fast: false
       matrix:
-        transformer:
-          - body-utils
-          - store-request-builder
-          - validation-error-builder
-          - submission-return-response-builder
-          - sparse-fieldsets
+        transformer: ${{ fromJson(needs.discover-transformers.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -152,12 +247,85 @@ jobs:
         run: |
           cd specs/vaping-duty/domain/platform/lib/transformers/${{ matrix.transformer }}
           if [ -d "test" ]; then
+            extra_mounts=()
+            case "${{ matrix.transformer }}" in
+              dds-assertion-builder|dds-wss4j-pipeline)
+                # Tests sign/verify against the POC's test keypair.
+                extra_mounts+=(-v "$(pwd)/../../../../../mocks/dds/keys:/dds/keys:ro")
+                ;;
+              dds-limit-request-builder)
+                # Also compiles DdsAssertionBuilder.groovy's real source
+                # (see this module's build.gradle srcDirs) and signs with
+                # the same test keypair.
+                extra_mounts+=(-v "$(pwd)/../dds-assertion-builder/src:/dds-assertion-builder-src:ro")
+                extra_mounts+=(-v "$(pwd)/../../../../../mocks/dds/keys:/dds/keys:ro")
+                ;;
+            esac
             docker run --rm \
               -v $(pwd):/build \
               -v $(pwd)/../common:/common:ro \
+              "${extra_mounts[@]}" \
               -w /build \
               gradle:8.11-jdk21 gradle test --no-daemon
           else
             echo "No tests found for ${{ matrix.transformer }}"
           fi
+
+      # sparse-fieldsets (and any future module without a test/ dir) never
+      # produces test-results XML - if-no-files-found: ignore so that's a
+      # no-op here rather than failing the job.
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: groovy-tests-junit-${{ matrix.transformer }}
+          path: specs/vaping-duty/domain/platform/lib/transformers/${{ matrix.transformer }}/build/test-results/test/*.xml
+          if-no-files-found: ignore
+
+  test-report:
+    name: Test Report
+    needs: [unit-tests, integration-tests, domain-api-acceptance-tests, groovy-tests]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all JUnit XML artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: '*-junit*'
+          path: artifacts
+
+      # Jest/Vitest write one file rooted at <testsuites>; Gradle writes one
+      # file per test class rooted directly at <testsuite>, no wrapper.
+      # Neither tool has a config option to match the other's shape, so this
+      # normalises both into one <testsuites> document - that's what lets a
+      # single dorny/test-reporter invocation produce one combined Check Run
+      # instead of one per job/module.
+      - name: Merge JUnit XML reports
+        run: python3 .github/scripts/merge-junit-xml.py reports/combined-junit.xml artifacts
+
+      - name: Test report
+        id: test-report
+        uses: dorny/test-reporter@v3
+        with:
+          # Deliberately not "Test Report" - that's already this job's own
+          # name, and GitHub shows both as separate check runs; giving them
+          # distinct names avoids two identically-named entries on the PR.
+          name: All Tests
+          path: reports/combined-junit.xml
+          reporter: jest-junit
+          use-actions-summary: 'false'
+          fail-on-empty: 'false'
+
+      - name: Job summary
+        run: |
+          echo "### All Tests: ${{ steps.test-report.outputs.conclusion }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Passed: ${{ steps.test-report.outputs.passed }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Failed: ${{ steps.test-report.outputs.failed }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Skipped: ${{ steps.test-report.outputs.skipped }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Time: ${{ steps.test-report.outputs.time }}ms" >> "$GITHUB_STEP_SUMMARY"
 

@@ -1,0 +1,104 @@
+# SOAP + WS-Security + OpenSAML POC - Style 1: WSS4J action pipeline
+#
+# Calls the Duty Deferment Service (SOAP) to check whether the trader's
+# duty deferment account can cover the calculated duty. Authenticated via a
+# signed SAML 2.0 assertion in a WS-Security header.
+#
+# This is the "let the WS-Security framework drive it" style: the cxf:
+# endpoint's cxfConfigurer wires a WSS4JOutInterceptor onto the CXF client
+# (see DdsCxfConfigurer.java), configured with action=SAMLTokenUnsigned
+# because the assertion it's handed is already signed. OpenSAML does all the
+# actual SAML construction and signing (DdsSamlCallbackHandler.java) - WSS4J
+# only places the finished assertion into the wsse:Security header.
+#
+# Contrast with dds-getDutyDefermentLimit.kamelet.yaml, which builds the
+# equivalent header entirely inline in Groovy, with no WSS4J involved.
+apiVersion: camel.apache.org/v1
+kind: Kamelet
+metadata:
+  name: dds-checkDutyDefermentAccount
+  labels:
+    camel.apache.org/kamelet.type: action
+spec:
+  definition:
+    title: DDS - Check Duty Deferment Account
+    description: Check the trader's duty deferment account via SOAP (WSS4J pipeline + OpenSAML)
+    required:
+      - vpdApprovalNumber
+      - customerId
+      - dutyAmount
+    properties:
+      vpdApprovalNumber:
+        title: VPD Approval Number
+        type: string
+      customerId:
+        title: Customer ID
+        type: string
+      dutyAmount:
+        title: Duty Amount
+        type: string
+  template:
+    from:
+      uri: kamelet:source
+      steps:
+        - setBody:
+            groovy: |
+              import javax.xml.parsers.DocumentBuilderFactory
+              import org.apache.camel.component.cxf.common.CxfPayload
+
+              def ns = "http://domain-apis.poc/dds/v1"
+              def factory = DocumentBuilderFactory.newInstance()
+              factory.setNamespaceAware(true)
+              def doc = factory.newDocumentBuilder().newDocument()
+
+              def request = doc.createElementNS(ns, "tns:CheckDutyDefermentAccountRequest")
+              doc.appendChild(request)
+
+              def addChild = { name, value ->
+                def el = doc.createElementNS(ns, "tns:" + name)
+                el.setTextContent(value as String)
+                request.appendChild(el)
+              }
+              // Deliberately reading these off the Exchange directly rather
+              // than via the kamelet's own double-curly-brace template
+              // properties - that substitution goes through Camel's
+              // kamelet-properties overlay, which is prone to a
+              // one-call-behind race when the same kamelet route id is
+              // invoked back-to-back with different values via toD.
+              // exchange.getProperty reads this specific Exchange, with no
+              // shared state.
+              addChild("vpdApprovalNumber", exchange.getProperty("vpdApprovalNumber"))
+              addChild("customerId", exchange.getProperty("customerId"))
+              addChild("dutyAmount", exchange.getProperty("dutyAmount"))
+
+              return new CxfPayload([], [request])
+        - setHeader:
+            name: CamelCxfOperationName
+            constant: "CheckDutyDefermentAccount"
+        - setHeader:
+            name: CamelCxfOperationNamespace
+            constant: "http://domain-apis.poc/dds/v1"
+        - toD:
+            uri: "cxf://{{env:DDS_URL}}/dds?wsdlURL=file:/dds/dds-api.wsdl&serviceName={http://domain-apis.poc/dds/v1}DutyDefermentService&portName={http://domain-apis.poc/dds/v1}DutyDefermentServicePort&dataFormat=PAYLOAD&cxfConfigurer=#bean:ddsCxfConfigurer"
+        - setBody:
+            groovy: |
+              import org.apache.camel.component.cxf.common.CxfPayload
+              import groovy.json.JsonOutput
+
+              def payload = body as CxfPayload
+              def responseEl = payload.getBody()[0]
+
+              def textOf = { name ->
+                def nodes = responseEl.getElementsByTagNameNS('*', name)
+                nodes.length > 0 ? nodes.item(0).textContent : null
+              }
+
+              def result = [
+                eligible: textOf('eligible') == 'true',
+                accountStatus: textOf('accountStatus'),
+                limit: textOf('limit'),
+                currency: textOf('currency'),
+                reason: textOf('reason')
+              ]
+              exchange.setProperty('ddsCheckResponse', result)
+              return JsonOutput.toJson(result)

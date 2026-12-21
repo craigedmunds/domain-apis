@@ -15,6 +15,9 @@ build/
 coverage/
 .nyc_output/
 
+# Test reports (JUnit XML etc., generated for CI test reporting)
+reports/
+
 # IDE
 .vscode/
 .idea/

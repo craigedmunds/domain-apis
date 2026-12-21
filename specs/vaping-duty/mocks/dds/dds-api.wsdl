@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Duty Deferment Service (DDS) - POC WSDL
+
+  A fictional legacy-style HMRC SOAP backend, modelled on the shape of
+  real Government Gateway-era SOAP services: WSDL 1.1, document/literal,
+  SOAP 1.1 over HTTP, authenticated via a signed SAML 2.0 assertion in a
+  WS-Security header rather than OAuth/API keys.
+
+  Two operations, each demonstrating a different way of attaching the
+  WS-Security SAML header from Apache Camel:
+  - CheckDutyDefermentAccount: via WSS4J's SAML action pipeline
+  - GetDutyDefermentLimit:     via a manually-built wsse:Security header
+-->
+<wsdl:definitions
+    xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/"
+    xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+    xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+    xmlns:tns="http://domain-apis.poc/dds/v1"
+    targetNamespace="http://domain-apis.poc/dds/v1">
+
+  <wsdl:types>
+    <xsd:schema targetNamespace="http://domain-apis.poc/dds/v1"
+                elementFormDefault="qualified">
+
+      <xsd:element name="CheckDutyDefermentAccountRequest">
+        <xsd:complexType>
+          <xsd:sequence>
+            <xsd:element name="vpdApprovalNumber" type="xsd:string"/>
+            <xsd:element name="customerId" type="xsd:string"/>
+            <xsd:element name="dutyAmount" type="xsd:decimal"/>
+          </xsd:sequence>
+        </xsd:complexType>
+      </xsd:element>
+
+      <xsd:element name="CheckDutyDefermentAccountResponse">
+        <xsd:complexType>
+          <xsd:sequence>
+            <xsd:element name="eligible" type="xsd:boolean"/>
+            <xsd:element name="accountStatus" type="xsd:string"/>
+            <xsd:element name="limit" type="xsd:decimal"/>
+            <xsd:element name="currency" type="xsd:string"/>
+            <xsd:element name="reason" type="xsd:string" minOccurs="0"/>
+          </xsd:sequence>
+        </xsd:complexType>
+      </xsd:element>
+
+      <xsd:element name="GetDutyDefermentLimitRequest">
+        <xsd:complexType>
+          <xsd:sequence>
+            <xsd:element name="vpdApprovalNumber" type="xsd:string"/>
+          </xsd:sequence>
+        </xsd:complexType>
+      </xsd:element>
+
+      <xsd:element name="GetDutyDefermentLimitResponse">
+        <xsd:complexType>
+          <xsd:sequence>
+            <xsd:element name="limit" type="xsd:decimal"/>
+            <xsd:element name="available" type="xsd:decimal"/>
+            <xsd:element name="currency" type="xsd:string"/>
+          </xsd:sequence>
+        </xsd:complexType>
+      </xsd:element>
+
+    </xsd:schema>
+  </wsdl:types>
+
+  <wsdl:message name="CheckDutyDefermentAccountRequestMessage">
+    <wsdl:part name="parameters" element="tns:CheckDutyDefermentAccountRequest"/>
+  </wsdl:message>
+  <wsdl:message name="CheckDutyDefermentAccountResponseMessage">
+    <wsdl:part name="parameters" element="tns:CheckDutyDefermentAccountResponse"/>
+  </wsdl:message>
+
+  <wsdl:message name="GetDutyDefermentLimitRequestMessage">
+    <wsdl:part name="parameters" element="tns:GetDutyDefermentLimitRequest"/>
+  </wsdl:message>
+  <wsdl:message name="GetDutyDefermentLimitResponseMessage">
+    <wsdl:part name="parameters" element="tns:GetDutyDefermentLimitResponse"/>
+  </wsdl:message>
+
+  <wsdl:portType name="DutyDefermentServicePortType">
+    <wsdl:operation name="CheckDutyDefermentAccount">
+      <wsdl:input message="tns:CheckDutyDefermentAccountRequestMessage"/>
+      <wsdl:output message="tns:CheckDutyDefermentAccountResponseMessage"/>
+    </wsdl:operation>
+    <wsdl:operation name="GetDutyDefermentLimit">
+      <wsdl:input message="tns:GetDutyDefermentLimitRequestMessage"/>
+      <wsdl:output message="tns:GetDutyDefermentLimitResponseMessage"/>
+    </wsdl:operation>
+  </wsdl:portType>
+
+  <wsdl:binding name="DutyDefermentServiceBinding" type="tns:DutyDefermentServicePortType">
+    <soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+
+    <wsdl:operation name="CheckDutyDefermentAccount">
+      <soap:operation soapAction="http://domain-apis.poc/dds/v1/CheckDutyDefermentAccount"/>
+      <wsdl:input><soap:body use="literal"/></wsdl:input>
+      <wsdl:output><soap:body use="literal"/></wsdl:output>
+    </wsdl:operation>
+
+    <wsdl:operation name="GetDutyDefermentLimit">
+      <soap:operation soapAction="http://domain-apis.poc/dds/v1/GetDutyDefermentLimit"/>
+      <wsdl:input><soap:body use="literal"/></wsdl:input>
+      <wsdl:output><soap:body use="literal"/></wsdl:output>
+    </wsdl:operation>
+  </wsdl:binding>
+
+  <wsdl:service name="DutyDefermentService">
+    <wsdl:port name="DutyDefermentServicePort" binding="tns:DutyDefermentServiceBinding">
+      <soap:address location="http://dds-mock-internal:8080/dds"/>
+    </wsdl:port>
+  </wsdl:service>
+
+</wsdl:definitions>

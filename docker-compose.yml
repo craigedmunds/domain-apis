@@ -25,14 +25,20 @@ services:
   # =============================================================================
 
   domain-api-internal:
-    image: apache/camel-jbang:4.16.0
+    image: apache/camel-jbang:4.24.0
     container_name: vpd-domain-api-internal
+    # 4.24.0's image runs as non-root "ubuntu" with HOME=/home/ubuntu; the
+    # image's default working dir (/) isn't writable by that user, which
+    # breaks Groovy/jOOR's compile-output directory creation (.camel-jbang/).
+    working_dir: /home/ubuntu
     command: >
-      run /routes/rest-config.yaml
+      run --repos=https://build.shibboleth.net/maven/releases/
+          /routes/rest-config.yaml
           /routes/get-submission-return-by-ack.yaml
           /routes/get-submission-return-by-approval.yaml
           /routes/post-submission-return.yaml
           /routes/common.yaml
+          /routes/dds-beans.yaml
           /kamelets/customer-getCustomer.kamelet.yaml
           /kamelets/tax-platform-getSubmission.kamelet.yaml
           /kamelets/tax-platform-findSubmission.kamelet.yaml
@@ -40,19 +46,45 @@ services:
           /kamelets/excise-getRegistration.kamelet.yaml
           /kamelets/excise-getPeriod.kamelet.yaml
           /kamelets/excise-validateAndCalculate.kamelet.yaml
+          /kamelets/dds-checkDutyDefermentAccount.kamelet.yaml
+          /kamelets/dds-getDutyDefermentLimit.kamelet.yaml
+          /dds-lib/dds-wss4j-pipeline/src/DdsSamlCallbackHandler.java
+          /dds-lib/dds-wss4j-pipeline/src/DdsCxfConfigurer.java
+          /dds-lib/dds-assertion-builder/src/DdsAssertionBuilder.groovy
+          /dds-lib/dds-limit-request-builder/src/DdsLimitRequestBuilder.groovy
+          /dds-lib/dds-limit-request-builder/src/DdsLimitRequestProcessor.groovy
+          /dds-lib/dds-limit-response-parser/src/DdsLimitResponseParser.groovy
+          /dds-lib/dds-limit-response-parser/src/DdsLimitResponseProcessor.groovy
       --dep=org.apache.camel:camel-jacksonxml
       --dep=org.apache.camel:camel-groovy
       --dep=org.apache.groovy:groovy-json:4.0.29
       --dep=org.apache.groovy:groovy-xml:4.0.29
+      --dep=org.apache.camel:camel-cxf-soap
+      --dep=org.apache.cxf:cxf-rt-ws-security:4.2.4
+      --dep=org.apache.wss4j:wss4j-ws-security-common:4.0.2
+      --dep=org.apache.wss4j:wss4j-ws-security-dom:4.0.2
+      --dep=org.apache.httpcomponents.client5:httpclient5:5.6.5
+      --dep=io.dropwizard.metrics:metrics-core:4.2.26
     volumes:
       - ./specs/vaping-duty/domain/platform/routes:/routes:ro
       - ./specs/vaping-duty/domain/platform/kamelets:/kamelets:ro
+      - ./specs/vaping-duty/domain/platform/lib/transformers:/dds-lib:ro
+      - ./specs/vaping-duty/mocks/dds:/dds:ro
+    environment:
+      - EXCISE_URL=http://excise-proxy:4010
+      - CUSTOMER_URL=http://customer-proxy:4010
+      - TAX_PLATFORM_URL=http://tax-platform-proxy:4010
+      - DDS_URL=http://dds-proxy:4010
+      - DDS_ISSUER=https://domain-api.poc/dds-client
+      - DDS_CLIENT_SIGNING_KEY=/dds/keys/dds-client-signing.key
+      - DDS_CLIENT_SIGNING_CERT=/dds/keys/dds-client-signing.crt
     networks:
       - domain-api-network
     depends_on:
       - excise-proxy
       - customer-proxy
       - tax-platform-proxy
+      - dds-proxy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
       interval: 10s
@@ -180,7 +212,12 @@ services:
   customer-mock-internal:
     image: stoplight/prism:latest
     container_name: vpd-customer-mock-internal
-    command: mock -h 0.0.0.0 /specs/customer-api.yaml
+    # --multiprocess=false: Prism's default multiprocess mode forks via
+    # Node's cluster module, which throws "Cannot read properties of
+    # undefined (reading 'isPrimary')" on some constrained container
+    # environments (observed on GitHub Actions runners). Single-process is
+    # fine for a mock server.
+    command: mock -h 0.0.0.0 --multiprocess=false /specs/customer-api.yaml
     volumes:
       - ./specs/vaping-duty/mocks:/specs
     environment:
@@ -188,7 +225,7 @@ services:
     networks:
       - domain-api-network
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"require('http').get('http://127.0.0.1:4010/customers/CUST789', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))\""]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:4010/customers/CUST789 || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -198,7 +235,8 @@ services:
   tax-platform-mock-internal:
     image: stoplight/prism:latest
     container_name: vpd-tax-platform-mock-internal
-    command: mock -h 0.0.0.0 /specs/tax-platform-api.yaml
+    # --multiprocess=false: see customer-mock-internal's comment above.
+    command: mock -h 0.0.0.0 --multiprocess=false /specs/tax-platform-api.yaml
     volumes:
       - ./specs/vaping-duty/mocks:/specs
     environment:
@@ -206,11 +244,37 @@ services:
     networks:
       - domain-api-network
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"require('http').get('http://127.0.0.1:4010/submissions/vpd/ACK-2026-01-26-000123', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))\""]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:4010/submissions/vpd/ACK-2026-01-26-000123 || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 15s
+
+  # Duty Deferment Service (DDS) mock - plain JBang + OpenSAML, NOT WireMock.
+  # WireMock can only pattern-match XML; this mock actually decodes and
+  # cryptographically verifies the WS-Security SAML assertion the Domain API
+  # attaches (signature, Conditions, Issuer), proving the wire format is
+  # correct regardless of which Camel-side mechanism produced it.
+  # See specs/vaping-duty/mocks/dds/README.md.
+  dds-mock-internal:
+    image: apache/camel-jbang:4.24.0
+    container_name: vpd-dds-mock-internal
+    entrypoint: jbang
+    command: run --repos=https://build.shibboleth.net/maven/releases/ /mocks/DdsMockServer.java
+    volumes:
+      - ./specs/vaping-duty/mocks/dds:/mocks:ro
+      - dds-jbang-cache:/root
+    environment:
+      - DDS_TRUST_CERT=/mocks/keys/dds-client-signing.crt
+      - DDS_EXPECTED_ISSUER=https://domain-api.poc/dds-client
+    networks:
+      - domain-api-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
 
   # =============================================================================
   # Logging Proxies (Envoy) - External access with tracing
@@ -276,6 +340,27 @@ services:
       options:
         loki-url: "http://localhost:3100/loki/api/v1/push"
         loki-external-labels: "service=tax-platform-proxy,job=envoy"
+    networks:
+      - domain-api-network
+
+  dds-proxy:
+    image: envoyproxy/envoy:v1.28-latest
+    container_name: vpd-dds-proxy
+    ports:
+      - "4013:4010"
+      - "9905:9901"
+    volumes:
+      - ./config/envoy/envoy-dds.yaml:/etc/envoy/envoy.yaml:ro
+    depends_on:
+      dds-mock-internal:
+        condition: service_healthy
+      lgtm:
+        condition: service_started
+    logging:
+      driver: loki
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-external-labels: "service=dds-proxy,job=envoy"
     networks:
       - domain-api-network
 
@@ -351,3 +436,8 @@ services:
 networks:
   domain-api-network:
     driver: bridge
+
+volumes:
+  # Caches JBang/Maven downloads for dds-mock-internal (OpenSAML's dependency
+  # tree is heavy) so restarts during development don't re-download every time.
+  dds-jbang-cache:
