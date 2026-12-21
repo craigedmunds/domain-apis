@@ -1218,7 +1218,12 @@ describe('VPD Domain API', () => {
     });
 
     it('should verify all k8s ingress URLs are accessible', async () => {
-      if (!apiAvailable) return;
+      // This test needs real network access to the lab's k8s ingress
+      // hostnames, which only exists when actually targeting that
+      // deployment (TEST_ENV=k8s). Running it against docker-compose (the
+      // default, including CI) always failed with a connection timeout -
+      // apiAvailable alone doesn't distinguish the two environments.
+      if (!apiAvailable || TEST_ENV !== 'k8s') return;
 
       const k8sUrls = [
         { name: 'domain-api', url: 'https://vpd-domain-api.lab.local.ctoaas.co/health' },
