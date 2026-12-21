@@ -312,7 +312,10 @@ jobs:
         id: test-report
         uses: dorny/test-reporter@v3
         with:
-          name: Test Report
+          # Deliberately not "Test Report" - that's already this job's own
+          # name, and GitHub shows both as separate check runs; giving them
+          # distinct names avoids two identically-named entries on the PR.
+          name: All Tests
           path: reports/combined-junit.xml
           reporter: jest-junit
           use-actions-summary: 'false'
@@ -320,7 +323,7 @@ jobs:
 
       - name: Job summary
         run: |
-          echo "### Test Report: ${{ steps.test-report.outputs.conclusion }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "### All Tests: ${{ steps.test-report.outputs.conclusion }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Passed: ${{ steps.test-report.outputs.passed }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Failed: ${{ steps.test-report.outputs.failed }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Skipped: ${{ steps.test-report.outputs.skipped }}" >> "$GITHUB_STEP_SUMMARY"
