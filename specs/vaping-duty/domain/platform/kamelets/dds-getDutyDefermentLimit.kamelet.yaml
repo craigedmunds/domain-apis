@@ -1,0 +1,156 @@
+# SOAP + WS-Security + OpenSAML POC - Style 2: manual, no WSS4J
+#
+# Calls the Duty Deferment Service (SOAP) to retrieve the trader's current
+# deferment limit/available balance. Authenticated the same way as
+# dds-checkDutyDefermentAccount.kamelet.yaml (a signed SAML 2.0 assertion in
+# a WS-Security header) but built entirely differently: no WSS4J interceptor,
+# no Java CallbackHandler, no cxfConfigurer. Everything - building and signing
+# the assertion with OpenSAML, wrapping it in a wsse:Security element, and
+# attaching it to the outgoing SOAP message - happens inline in this one
+# Groovy step, by reaching directly into the CxfPayload's header list.
+#
+# Contrast with dds-checkDutyDefermentAccount.kamelet.yaml, which lets WSS4J's
+# action pipeline do the wiring, driven by a Java CallbackHandler.
+apiVersion: camel.apache.org/v1
+kind: Kamelet
+metadata:
+  name: dds-getDutyDefermentLimit
+  labels:
+    camel.apache.org/kamelet.type: action
+spec:
+  definition:
+    title: DDS - Get Duty Deferment Limit
+    description: Retrieve the trader's duty deferment limit via SOAP (manual WS-Security + OpenSAML, no WSS4J)
+    required:
+      - vpdApprovalNumber
+    properties:
+      vpdApprovalNumber:
+        title: VPD Approval Number
+        type: string
+  template:
+    from:
+      uri: kamelet:source
+      steps:
+        - setBody:
+            groovy: |
+              import javax.xml.parsers.DocumentBuilderFactory
+              import javax.xml.namespace.QName
+              import org.apache.camel.component.cxf.common.CxfPayload
+              import org.apache.cxf.headers.Header
+
+              import org.opensaml.core.config.InitializationService
+              import org.opensaml.core.xml.config.XMLObjectProviderRegistrySupport
+              import org.opensaml.core.xml.util.XMLObjectSupport
+              import org.opensaml.saml.common.SAMLVersion
+              import org.opensaml.saml.saml2.core.Assertion
+              import org.opensaml.saml.saml2.core.Conditions
+              import org.opensaml.saml.saml2.core.Issuer
+              import org.opensaml.saml.saml2.core.NameID
+              import org.opensaml.saml.saml2.core.Subject
+              import org.opensaml.security.x509.BasicX509Credential
+              import org.opensaml.xmlsec.keyinfo.impl.X509KeyInfoGeneratorFactory
+              import org.opensaml.xmlsec.signature.support.SignatureConstants
+              import org.opensaml.xmlsec.signature.support.Signer
+
+              import java.security.KeyFactory
+              import java.security.cert.CertificateFactory
+              import java.security.spec.PKCS8EncodedKeySpec
+              import java.time.Instant
+              import java.util.Base64
+
+              InitializationService.initialize()
+
+              def build = { qname -> XMLObjectProviderRegistrySupport.builderFactory.getBuilder(qname).buildObject(qname) }
+
+              def issuerValue = System.getenv().getOrDefault('DDS_ISSUER', 'https://domain-api.poc/dds-client')
+              def keyPath = System.getenv().getOrDefault('DDS_CLIENT_SIGNING_KEY', '/dds/keys/dds-client-signing.key')
+              def certPath = System.getenv().getOrDefault('DDS_CLIENT_SIGNING_CERT', '/dds/keys/dds-client-signing.crt')
+
+              // --- Build and sign the SAML assertion directly with OpenSAML ---
+              def keyPem = new File(keyPath).text.replaceAll('-----\\w+ PRIVATE KEY-----', '').replaceAll('\\s', '')
+              def privateKey = KeyFactory.getInstance('RSA').generatePrivate(new PKCS8EncodedKeySpec(Base64.decoder.decode(keyPem)))
+              def certificate = new File(certPath).withInputStream { CertificateFactory.getInstance('X.509').generateCertificate(it) }
+              def credential = new BasicX509Credential(certificate, privateKey)
+
+              def assertion = build(Assertion.DEFAULT_ELEMENT_NAME)
+              assertion.ID = '_' + UUID.randomUUID()
+              assertion.issueInstant = Instant.now()
+              assertion.version = SAMLVersion.VERSION_20
+
+              def issuer = build(Issuer.DEFAULT_ELEMENT_NAME)
+              issuer.value = issuerValue
+              assertion.issuer = issuer
+
+              def nameId = build(NameID.DEFAULT_ELEMENT_NAME)
+              nameId.value = issuerValue
+              def subject = build(Subject.DEFAULT_ELEMENT_NAME)
+              subject.nameID = nameId
+              assertion.subject = subject
+
+              def conditions = build(Conditions.DEFAULT_ELEMENT_NAME)
+              conditions.notBefore = Instant.now().minusSeconds(5)
+              conditions.notOnOrAfter = Instant.now().plusSeconds(300)
+              assertion.conditions = conditions
+
+              def signature = build(org.opensaml.xmlsec.signature.Signature.DEFAULT_ELEMENT_NAME)
+              signature.signingCredential = credential
+              signature.signatureAlgorithm = SignatureConstants.ALGO_ID_SIGNATURE_RSA_SHA256
+              signature.canonicalizationAlgorithm = SignatureConstants.ALGO_ID_C14N_EXCL_OMIT_COMMENTS
+              def keyInfoFactory = new X509KeyInfoGeneratorFactory()
+              keyInfoFactory.emitEntityCertificate = true
+              signature.keyInfo = keyInfoFactory.newInstance().generate(credential)
+              assertion.signature = signature
+
+              XMLObjectSupport.marshall(assertion)
+              Signer.signObject(assertion.signature)
+
+              // --- Wrap the signed assertion in a plain wsse:Security element ---
+              def factory = DocumentBuilderFactory.newInstance()
+              factory.namespaceAware = true
+              def doc = factory.newDocumentBuilder().newDocument()
+
+              def wsseNs = 'http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd'
+              def security = doc.createElementNS(wsseNs, 'wsse:Security')
+              security.appendChild(doc.importNode(assertion.DOM, true))
+
+              // --- Build the request body ---
+              def ns = 'http://domain-apis.poc/dds/v1'
+              def request = doc.createElementNS(ns, 'tns:GetDutyDefermentLimitRequest')
+              doc.appendChild(request)
+              def vpdEl = doc.createElementNS(ns, 'tns:vpdApprovalNumber')
+              vpdEl.textContent = '{{vpdApprovalNumber}}'
+              request.appendChild(vpdEl)
+
+              // --- Attach the wsse:Security header directly to the CxfPayload ---
+              // This is the whole point of this style: no WSS4J interceptor, no
+              // CallbackHandler - just reach into the message and add the header.
+              def header = new Header(new QName(wsseNs, 'Security'), security)
+              return new CxfPayload([header], [request])
+        - setHeader:
+            name: operationName
+            constant: "GetDutyDefermentLimit"
+        - setHeader:
+            name: operationNamespace
+            constant: "http://domain-apis.poc/dds/v1"
+        - toD:
+            uri: "cxf://{{env:DDS_URL}}/dds?wsdlURL=file:/dds/dds-api.wsdl&serviceName={http://domain-apis.poc/dds/v1}DutyDefermentService&portName={http://domain-apis.poc/dds/v1}DutyDefermentServicePort&dataFormat=PAYLOAD"
+        - setBody:
+            groovy: |
+              import org.apache.camel.component.cxf.common.CxfPayload
+              import groovy.json.JsonOutput
+
+              def payload = body as CxfPayload
+              def responseEl = payload.getBody()[0]
+
+              def textOf = { name ->
+                def nodes = responseEl.getElementsByTagNameNS('*', name)
+                nodes.length > 0 ? nodes.item(0).textContent : null
+              }
+
+              def result = [
+                limit: textOf('limit'),
+                available: textOf('available'),
+                currency: textOf('currency')
+              ]
+              exchange.setProperty('ddsLimitResponse', result)
+              return JsonOutput.toJson(result)

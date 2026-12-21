@@ -28,7 +28,8 @@ services:
     image: apache/camel-jbang:4.16.0
     container_name: vpd-domain-api-internal
     command: >
-      run /routes/rest-config.yaml
+      run --repos=https://build.shibboleth.net/maven/releases/
+          /routes/rest-config.yaml
           /routes/get-submission-return-by-ack.yaml
           /routes/get-submission-return-by-approval.yaml
           /routes/post-submission-return.yaml
@@ -40,23 +41,38 @@ services:
           /kamelets/excise-getRegistration.kamelet.yaml
           /kamelets/excise-getPeriod.kamelet.yaml
           /kamelets/excise-validateAndCalculate.kamelet.yaml
+          /kamelets/dds-checkDutyDefermentAccount.kamelet.yaml
+          /kamelets/dds-getDutyDefermentLimit.kamelet.yaml
+          /java/DdsSamlCallbackHandler.java
+          /java/DdsCxfConfigurer.java
       --dep=org.apache.camel:camel-jacksonxml
       --dep=org.apache.camel:camel-groovy
       --dep=org.apache.groovy:groovy-json:4.0.29
       --dep=org.apache.groovy:groovy-xml:4.0.29
+      --dep=org.apache.camel:camel-cxf-soap
+      --dep=org.apache.cxf:cxf-rt-ws-security:4.1.3
+      --dep=org.apache.wss4j:wss4j-ws-security-common:4.0.0
+      --dep=org.apache.wss4j:wss4j-ws-security-dom:4.0.0
     volumes:
       - ./specs/vaping-duty/domain/platform/routes:/routes:ro
       - ./specs/vaping-duty/domain/platform/kamelets:/kamelets:ro
+      - ./specs/vaping-duty/domain/platform/java:/java:ro
+      - ./specs/vaping-duty/mocks/dds:/dds:ro
     environment:
       - EXCISE_URL=http://excise-proxy:4010
       - CUSTOMER_URL=http://customer-proxy:4010
       - TAX_PLATFORM_URL=http://tax-platform-proxy:4010
+      - DDS_URL=http://dds-proxy:4010
+      - DDS_ISSUER=https://domain-api.poc/dds-client
+      - DDS_CLIENT_SIGNING_KEY=/dds/keys/dds-client-signing.key
+      - DDS_CLIENT_SIGNING_CERT=/dds/keys/dds-client-signing.crt
     networks:
       - domain-api-network
     depends_on:
       - excise-proxy
       - customer-proxy
       - tax-platform-proxy
+      - dds-proxy
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
       interval: 10s
