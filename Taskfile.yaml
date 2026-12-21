@@ -471,7 +471,7 @@ tasks:
   vpd:stack:up:
     desc: Start the VPD Domain API docker-compose stack
     cmds:
-      - docker-compose up -d --build
+      - docker compose up -d --build
 
   vpd:stack:wait:
     desc: Wait for the VPD domain-api-internal container to become healthy
@@ -490,18 +490,18 @@ tasks:
           sleep 10
         done
         echo "vpd-domain-api-internal did not become healthy in time"
-        docker-compose logs domain-api-internal
+        docker compose logs domain-api-internal
         exit 1
 
   vpd:stack:down:
     desc: Stop the VPD Domain API docker-compose stack
     cmds:
-      - docker-compose down -v
+      - docker compose down -v
 
   vpd:stack:logs:
     desc: Show logs from the VPD Domain API docker-compose stack
     cmds:
-      - docker-compose logs
+      - docker compose logs
 
   # VPD Domain API Library tasks
   vpd:lib:test:
