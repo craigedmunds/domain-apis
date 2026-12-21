@@ -145,6 +145,10 @@ jobs:
           - validation-error-builder
           - submission-return-response-builder
           - sparse-fieldsets
+          - dds-assertion-builder
+          - dds-wss4j-pipeline
+          - dds-limit-request-builder
+          - dds-limit-response-parser
     steps:
       - uses: actions/checkout@v4
 
@@ -152,9 +156,24 @@ jobs:
         run: |
           cd specs/vaping-duty/domain/platform/lib/transformers/${{ matrix.transformer }}
           if [ -d "test" ]; then
+            extra_mounts=()
+            case "${{ matrix.transformer }}" in
+              dds-assertion-builder|dds-wss4j-pipeline)
+                # Tests sign/verify against the POC's test keypair.
+                extra_mounts+=(-v "$(pwd)/../../../../../mocks/dds/keys:/dds/keys:ro")
+                ;;
+              dds-limit-request-builder)
+                # Also compiles DdsAssertionBuilder.groovy's real source
+                # (see this module's build.gradle srcDirs) and signs with
+                # the same test keypair.
+                extra_mounts+=(-v "$(pwd)/../dds-assertion-builder/src:/dds-assertion-builder-src:ro")
+                extra_mounts+=(-v "$(pwd)/../../../../../mocks/dds/keys:/dds/keys:ro")
+                ;;
+            esac
             docker run --rm \
               -v $(pwd):/build \
               -v $(pwd)/../common:/common:ro \
+              "${extra_mounts[@]}" \
               -w /build \
               gradle:8.11-jdk21 gradle test --no-daemon
           else
