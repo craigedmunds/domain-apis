@@ -7,8 +7,13 @@ vars:
 
 includes:
   # VPD Domain API Java service - multi-arch Docker build via shared workflow
+  # optional: true - libs/workspace-shared is a git submodule pointing at a
+  # separate repo; CI jobs that don't need the `domain:` namespace (e.g. the
+  # acceptance-tests job) shouldn't have to check it out just for Task to
+  # parse this file.
   domain:
     taskfile: libs/workspace-shared/Taskfile.yaml
+    optional: true
     vars:
       APP_NAME: vpd-domain-api-java
       DOCKER_IMAGE_NAME: vpd-domain-api-java
