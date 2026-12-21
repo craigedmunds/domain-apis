@@ -47,9 +47,6 @@ jobs:
   unit-tests:
     name: Unit Tests
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      checks: write
     steps:
       - uses: actions/checkout@v4
 
@@ -74,31 +71,9 @@ jobs:
           name: unit-tests-junit
           path: reports/unit-junit.xml
 
-      - name: Test report
-        if: ${{ !cancelled() }}
-        id: test-report
-        uses: dorny/test-reporter@v3
-        with:
-          name: Unit Tests - Test Report
-          path: reports/unit-junit.xml
-          reporter: jest-junit
-          use-actions-summary: 'false'
-
-      - name: Job summary
-        if: ${{ !cancelled() }}
-        run: |
-          echo "### Unit Tests: ${{ steps.test-report.outputs.conclusion }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Passed: ${{ steps.test-report.outputs.passed }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Failed: ${{ steps.test-report.outputs.failed }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Skipped: ${{ steps.test-report.outputs.skipped }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Time: ${{ steps.test-report.outputs.time }}ms" >> "$GITHUB_STEP_SUMMARY"
-
   integration-tests:
     name: Integration Tests
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      checks: write
     steps:
       - uses: actions/checkout@v4
 
@@ -122,25 +97,6 @@ jobs:
         with:
           name: integration-tests-junit
           path: reports/integration-junit.xml
-
-      - name: Test report
-        if: ${{ !cancelled() }}
-        id: test-report
-        uses: dorny/test-reporter@v3
-        with:
-          name: Integration Tests - Test Report
-          path: reports/integration-junit.xml
-          reporter: jest-junit
-          use-actions-summary: 'false'
-
-      - name: Job summary
-        if: ${{ !cancelled() }}
-        run: |
-          echo "### Integration Tests: ${{ steps.test-report.outputs.conclusion }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Passed: ${{ steps.test-report.outputs.passed }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Failed: ${{ steps.test-report.outputs.failed }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Skipped: ${{ steps.test-report.outputs.skipped }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Time: ${{ steps.test-report.outputs.time }}ms" >> "$GITHUB_STEP_SUMMARY"
 
   build-java:
     name: Build Camel Java DSL Image
@@ -201,9 +157,6 @@ jobs:
   domain-api-acceptance-tests:
     name: Domain API Acceptance Tests
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      checks: write
     steps:
       - uses: actions/checkout@v4
 
@@ -240,25 +193,6 @@ jobs:
         with:
           name: domain-api-acceptance-tests-junit
           path: tests/acceptance/domain-api/reports/junit.xml
-
-      - name: Test report
-        if: ${{ !cancelled() }}
-        id: test-report
-        uses: dorny/test-reporter@v3
-        with:
-          name: Domain API Acceptance Tests - Test Report
-          path: tests/acceptance/domain-api/reports/junit.xml
-          reporter: jest-junit
-          use-actions-summary: 'false'
-
-      - name: Job summary
-        if: ${{ !cancelled() }}
-        run: |
-          echo "### Domain API Acceptance Tests: ${{ steps.test-report.outputs.conclusion }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Passed: ${{ steps.test-report.outputs.passed }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Failed: ${{ steps.test-report.outputs.failed }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Skipped: ${{ steps.test-report.outputs.skipped }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Time: ${{ steps.test-report.outputs.time }}ms" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Dump stack logs on failure
         if: failure()
@@ -298,9 +232,6 @@ jobs:
     name: Groovy Transformer Tests
     needs: discover-transformers
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      checks: write
     strategy:
       # Default fail-fast cancels every other in-progress matrix job the
       # moment one fails, which also skips their reporting steps (cancelled()
@@ -341,8 +272,8 @@ jobs:
           fi
 
       # sparse-fieldsets (and any future module without a test/ dir) never
-      # produces test-results XML - fail-on-empty: false so that's a no-op
-      # here rather than failing the job.
+      # produces test-results XML - if-no-files-found: ignore so that's a
+      # no-op here rather than failing the job.
       - name: Upload test results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -351,21 +282,45 @@ jobs:
           path: specs/vaping-duty/domain/platform/lib/transformers/${{ matrix.transformer }}/build/test-results/test/*.xml
           if-no-files-found: ignore
 
+  test-report:
+    name: Test Report
+    needs: [unit-tests, integration-tests, domain-api-acceptance-tests, groovy-tests]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all JUnit XML artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: '*-junit*'
+          path: artifacts
+
+      # Jest/Vitest write one file rooted at <testsuites>; Gradle writes one
+      # file per test class rooted directly at <testsuite>, no wrapper.
+      # Neither tool has a config option to match the other's shape, so this
+      # normalises both into one <testsuites> document - that's what lets a
+      # single dorny/test-reporter invocation produce one combined Check Run
+      # instead of one per job/module.
+      - name: Merge JUnit XML reports
+        run: python3 .github/scripts/merge-junit-xml.py reports/combined-junit.xml artifacts
+
       - name: Test report
-        if: ${{ !cancelled() }}
         id: test-report
         uses: dorny/test-reporter@v3
         with:
-          name: Groovy Transformer Tests (${{ matrix.transformer }}) - Test Report
-          path: specs/vaping-duty/domain/platform/lib/transformers/${{ matrix.transformer }}/build/test-results/test/*.xml
-          reporter: java-junit
+          name: Test Report
+          path: reports/combined-junit.xml
+          reporter: jest-junit
           use-actions-summary: 'false'
           fail-on-empty: 'false'
 
       - name: Job summary
-        if: ${{ !cancelled() }}
         run: |
-          echo "### Groovy Transformer Tests (${{ matrix.transformer }}): ${{ steps.test-report.outputs.conclusion }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Test Report: ${{ steps.test-report.outputs.conclusion }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Passed: ${{ steps.test-report.outputs.passed }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Failed: ${{ steps.test-report.outputs.failed }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Skipped: ${{ steps.test-report.outputs.skipped }}" >> "$GITHUB_STEP_SUMMARY"
