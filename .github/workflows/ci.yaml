@@ -302,6 +302,11 @@ jobs:
       contents: read
       checks: write
     strategy:
+      # Default fail-fast cancels every other in-progress matrix job the
+      # moment one fails, which also skips their reporting steps (cancelled()
+      # becomes true for them). One module having a transient Maven Central
+      # hiccup shouldn't hide the results for the other 8.
+      fail-fast: false
       matrix:
         transformer: ${{ fromJson(needs.discover-transformers.outputs.matrix) }}
     steps:
