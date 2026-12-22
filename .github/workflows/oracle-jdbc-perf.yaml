@@ -11,6 +11,16 @@ on:
         description: 'HikariCP maximumPoolSize for perf-api'
         required: false
         default: '20'
+  # workflow_dispatch alone can't be triggered via API/CLI until this file
+  # exists on the default branch. Scoped push trigger instead, so it runs
+  # while this is still just a spike branch - remove once/if this merges
+  # and workflow_dispatch becomes usable directly.
+  push:
+    branches:
+      - spike/oracle-jdbc-perf
+    paths:
+      - 'spikes/oracle-jdbc-perf/**'
+      - '.github/workflows/oracle-jdbc-perf.yaml'
 
 jobs:
   perf-test:
