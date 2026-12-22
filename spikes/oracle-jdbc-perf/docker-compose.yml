@@ -21,9 +21,9 @@ services:
     # --vm-type qemu) - Docker Desktop's default emulation, and Colima's
     # default vz+Rosetta/binfmt, are process-level translation and crash
     # Oracle XE's single-instance check (ORA-00442/sxecheck4). See
-    # README.md for setup. Either way, this is for proving the DB/SP/JDBC
-    # wiring works locally - throughput numbers from an emulated VM are
-    # meaningless. The actual 3k req/sec test needs real x86_64 hardware.
+    # README.md for setup, including why that VM is fine for correctness
+    # but not for throughput numbers (cross-architecture QEMU emulation,
+    # not the same thing as "virtualized" in general - see README).
     platform: linux/amd64
     environment:
       - ORACLE_PASSWORD=syspass123

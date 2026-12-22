@@ -6,10 +6,10 @@ Find out whether a single pod, constrained by Oracle XE's own resource
 restrictions, can sustain **3,000 req/sec** calling a stored procedure over
 JDBC.
 
-**Status: harness built, correctness verified locally.** Real throughput
-numbers come from the GitHub Actions workflow
-(`.github/workflows/oracle-jdbc-perf.yaml`, manual trigger) - see
-"Running the real test" below.
+**Status: cleared 3k, ceiling not yet found.** First real run (on
+GitHub Actions, see "Running the real test" below) sustained 5,000
+req/sec - the top of the tested range - with 0% errors. Next: push the
+ramp further to actually find where it breaks.
 
 ## The pod under test
 
@@ -108,30 +108,46 @@ docker --context colima-oracle-x86 load -i /tmp/oracle-xe-image.tar
 rm /tmp/oracle-xe-image.tar
 ```
 
-## Important caveat: no throughput numbers from this VM
+## Important caveat: no throughput numbers from the local Colima VM
 
-Colima's full-system QEMU VM makes Oracle XE *work* on Apple Silicon, but
-it is still whole-machine emulation - every instruction the guest kernel
-and Oracle's processes execute is interpreted, not run natively. Any
-req/sec number measured against this setup would reflect QEMU's emulation
-overhead, not Oracle XE's real-world limits. This setup is for getting the
-DB/SP/JDBC wiring correct during local development only.
+The distinction that matters here is **same-architecture hardware
+virtualization (near-native speed) vs. cross-architecture software
+emulation (every instruction interpreted/translated)** - not "virtualized
+vs. bare metal". GitHub Actions runners are themselves VMs, not bare
+metal, but they're x86_64 VMs on x86_64 hosts using hardware
+virtualization extensions (VT-x), so guest instructions run essentially
+natively. That's an entirely different thing from Colima's QEMU `--vm-type
+qemu` setup here, which is x86_64 *emulated in software* on an arm64 host
+(QEMU's TCG interprets every instruction) - that overhead is what makes
+numbers from the local setup meaningless, not virtualization itself. It's
+also what caused both correctness bugs documented above (Oracle's
+single-instance check, the JVM JIT crash): TCG-interpreted code doesn't
+always behave identically to the real silicon it's emulating.
 
-**The actual 3k req/sec test needs real x86_64 hardware** - e.g. the
-project's existing k8s lab environment, or a plain x86_64 CI runner. Oracle
-XE's licensing/resource restrictions (2 CPU threads, ~2GB SGA, single
-instance) are real there, which is the whole point of validating against
-them for real.
+This setup is for getting the DB/SP/JDBC wiring correct during local
+development only. The actual throughput test needs to run somewhere the
+x86_64 code executes natively or under hardware-assisted virtualization -
+a plain x86_64 CI runner (see below) or the project's existing k8s lab
+environment both qualify; Colima's QEMU emulation on this Mac does not.
 
 ## Running the real test
 
 The GitHub Actions workflow `.github/workflows/oracle-jdbc-perf.yaml` runs
-on a genuine x86_64 runner - no emulation, no JIT workaround needed. It
-brings the stack up with plain `docker compose` (no Colima/context
-juggling required on real hardware), waits for health, then runs
-`load-test.js` with [k6](https://k6.io), ramping request rate from 1,000
-through 5,000 req/sec in stages to find out where `perf-api` actually
-tops out, not just whether it clears 3,000.
+on an x86_64 GitHub-hosted runner - itself a VM, but x86_64-on-x86_64
+with hardware virtualization, not cross-architecture emulation, so no
+JIT workaround is needed there and the numbers are real. It brings the
+stack up with plain `docker compose` (no Colima/context juggling needed
+on this kind of runner), waits for health, then runs `load-test.js` with
+[k6](https://k6.io), ramping request rate from 1,000 through 5,000
+req/sec in stages to find out where `perf-api` actually tops out, not
+just whether it clears 3,000.
+
+**First result (2026-12-22, db_pool_size=20 default):** cleared every
+stage up to the test's max of 5,000 req/sec with 0% errors across 276,475
+requests (p95 latency 23ms, up from low single-digit ms at the low end of
+the ramp). The test didn't find a ceiling - it ran out of ramp before the
+stack showed any sign of breaking. Next step: extend load-test.js's
+stages further (8k, 10k+) to actually find where it gives out.
 
 Trigger it manually (Actions tab -> "Oracle JDBC Perf Spike" -> Run
 workflow), optionally overriding `db_pool_size` (HikariCP
