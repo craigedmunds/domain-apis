@@ -130,7 +130,65 @@ x86_64 code executes natively or under hardware-assisted virtualization -
 a plain x86_64 CI runner (see below) or the project's existing k8s lab
 environment both qualify; Colima's QEMU emulation on this Mac does not.
 
-## Running the real test
+## Running the real test on a Linux x86_64 machine (e.g. an AWS EC2 box)
+
+This is the simplest option if you have one available - genuinely native
+x86_64, no Colima/QEMU/context juggling, no JIT workaround, no GitHub
+Actions round-trip. Just plain Docker and k6.
+
+1. Get the code onto the machine (clone the repo, or `git fetch` + switch
+   to this branch if it's already cloned):
+   ```bash
+   git clone <repo-url> && cd domain-apis
+   git checkout spike/oracle-jdbc-perf
+   cd spikes/oracle-jdbc-perf
+   ```
+2. Make sure Docker + the Compose plugin are installed (`docker compose
+   version` should work). If not, follow Docker's install guide for your
+   distro - on Amazon Linux 2023: `sudo dnf install -y docker &&
+   sudo systemctl enable --now docker && sudo usermod -aG docker $USER`
+   (log out/in or `newgrp docker` after), then install the Compose plugin
+   per [Docker's docs](https://docs.docker.com/compose/install/linux/).
+3. Bring the stack up - no `docker-compose.macos.yml` override here, that
+   file is Apple-Silicon-only:
+   ```bash
+   docker compose up -d
+   docker compose logs -f oracle-xe   # first startup takes a few minutes
+   ```
+4. Wait for `perf-api` to report healthy, then sanity-check it:
+   ```bash
+   until [ "$(docker inspect oracle-jdbc-perf-api --format '{{.State.Health.Status}}' 2>/dev/null)" = healthy ]; do sleep 5; done
+   curl http://localhost:8081/perf/100/widget
+   ```
+5. Install k6 and run the load test:
+   ```bash
+   # Debian/Ubuntu:
+   curl -s https://dl.k6.io/key.gpg | sudo gpg --dearmor -o /usr/share/keyrings/k6-archive-keyring.gpg
+   echo "deb [signed-by=/usr/share/keyrings/k6-archive-keyring.gpg] https://dl.k6.io/deb stable main" | sudo tee /etc/apt/sources.list.d/k6.list
+   sudo apt-get update && sudo apt-get install -y k6
+
+   # Amazon Linux / RHEL / Fedora:
+   sudo dnf install -y https://dl.k6.io/rpm/repo.rpm && sudo dnf install -y k6
+
+   # Or, regardless of distro, run k6 itself via Docker instead of
+   # installing it (needs --network host, which only works properly on
+   # Linux Docker - this is why the GitHub Actions workflow installs the
+   # k6 binary instead, since that runner's networking is more locked down):
+   docker run --rm --network host -v "$(pwd):/scripts" grafana/k6 run /scripts/load-test.js
+   ```
+   ```bash
+   k6 run load-test.js   # if you installed the k6 binary instead
+   ```
+6. Tear down when done: `docker compose down -v`
+
+Because this is genuinely native x86_64 (whether bare metal or a
+hardware-virtualized EC2 instance - see the caveat above on why that
+distinction, not "virtualized vs not", is what actually matters), the
+numbers from this are just as trustworthy as the GitHub Actions ones, and
+you're not bound by that workflow's job time limits if you want to run a
+longer or higher-concurrency test.
+
+## Running the real test on GitHub Actions
 
 The GitHub Actions workflow `.github/workflows/oracle-jdbc-perf.yaml` runs
 on an x86_64 GitHub-hosted runner - itself a VM, but x86_64-on-x86_64
