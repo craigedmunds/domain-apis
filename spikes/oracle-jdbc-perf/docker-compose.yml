@@ -41,5 +41,38 @@ services:
       retries: 30
       start_period: 120s
 
+  # The "pod" under test: a Camel JBang app exposing get_perf_data over
+  # HTTP (GET /perf/{id}/{name}), pooling JDBC connections via HikariCP.
+  # Multi-arch image - runs natively inside whichever docker context/VM
+  # this compose file is brought up on, no emulation needed for this part.
+  perf-api:
+    image: apache/camel-jbang:4.24.0
+    container_name: oracle-jdbc-perf-api
+    working_dir: /home/ubuntu
+    depends_on:
+      oracle-xe:
+        condition: service_healthy
+    command: >
+      run /routes/perf-api.yaml
+      --dep=org.apache.camel:camel-groovy
+      --dep=org.apache.camel:camel-platform-http
+      --dep=com.oracle.database.jdbc:ojdbc11:23.8.0.25.04
+      --dep=com.zaxxer:HikariCP:6.3.0
+    environment:
+      - DB_HOST=oracle-xe
+      - DB_USER=perfuser
+      - DB_PASSWORD=perfpass123
+      - DB_POOL_SIZE=${DB_POOL_SIZE:-20}
+    ports:
+      - "8081:8080"
+    volumes:
+      - ./routes:/routes:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
 volumes:
   oracle-xe-data:

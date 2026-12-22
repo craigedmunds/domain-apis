@@ -1,0 +1,71 @@
+name: Oracle JDBC Perf Spike
+
+# Manual only - this is a one-off throughput investigation
+# (spikes/oracle-jdbc-perf/), not part of regular CI. Runs on a genuine
+# x86_64 GitHub-hosted runner, so - unlike local development on Apple
+# Silicon - no emulation is involved and the numbers mean something.
+on:
+  workflow_dispatch:
+    inputs:
+      db_pool_size:
+        description: 'HikariCP maximumPoolSize for perf-api'
+        required: false
+        default: '20'
+
+jobs:
+  perf-test:
+    name: Oracle JDBC Perf Test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: spikes/oracle-jdbc-perf
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start Oracle XE + perf-api
+        run: docker compose up -d
+        env:
+          DB_POOL_SIZE: ${{ inputs.db_pool_size }}
+
+      - name: Wait for perf-api to become healthy
+        run: |
+          for i in $(seq 1 30); do
+            health=$(docker inspect oracle-jdbc-perf-api --format '{{.State.Health.Status}}' 2>/dev/null || echo "missing")
+            echo "Attempt $i/30: $health"
+            if [ "$health" = "healthy" ]; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "perf-api did not become healthy in time"
+          docker compose logs
+          exit 1
+
+      - name: Sanity-check the endpoint
+        run: |
+          curl -sf http://localhost:8081/perf/100/widget | tee /dev/stderr | grep -q '"status":"ACTIVE"'
+
+      - name: Install k6
+        run: |
+          curl -s https://dl.k6.io/key.gpg | sudo gpg --dearmor -o /usr/share/keyrings/k6-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/k6-archive-keyring.gpg] https://dl.k6.io/deb stable main" | sudo tee /etc/apt/sources.list.d/k6.list
+          sudo apt-get update
+          sudo apt-get install -y k6
+
+      - name: Run load test
+        run: k6 run --out json=k6-results.json load-test.js
+
+      - name: Dump stack logs
+        if: always()
+        run: docker compose logs
+
+      - name: Upload k6 results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-results
+          path: spikes/oracle-jdbc-perf/k6-results.json
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v

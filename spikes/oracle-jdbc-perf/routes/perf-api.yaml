@@ -1,0 +1,78 @@
+# JDBC perf test harness - exposes get_perf_data over HTTP so it can be
+# load-tested like a real pod would be. Deliberately minimal: one pooled
+# DataSource, one REST route, one Groovy step doing the JDBC call.
+
+- restConfiguration:
+    component: platform-http
+    bindingMode: off
+    port: 8080
+
+- beans:
+    - name: oracleDataSource
+      type: "#class:com.zaxxer.hikari.HikariDataSource"
+      properties:
+        driverClassName: "oracle.jdbc.OracleDriver"
+        jdbcUrl: "jdbc:oracle:thin:@{{env:DB_HOST:oracle-xe}}:1521/XEPDB1"
+        username: "{{env:DB_USER:perfuser}}"
+        password: "{{env:DB_PASSWORD:perfpass123}}"
+        maximumPoolSize: "{{env:DB_POOL_SIZE:20}}"
+        poolName: "perf-pool"
+
+- rest:
+    path: /perf
+    get:
+      - path: /{id}/{name}
+        to: direct:perfQuery
+
+- route:
+    id: perfQuery
+    from:
+      uri: direct:perfQuery
+      steps:
+        - setBody:
+            groovy: |
+              import javax.sql.DataSource
+              import oracle.jdbc.OracleTypes
+              import groovy.json.JsonOutput
+
+              def ds = exchange.getContext().getRegistry().lookupByNameAndType('oracleDataSource', DataSource)
+              def id = exchange.getIn().getHeader('id', String) as Integer
+              def name = exchange.getIn().getHeader('name', String)
+
+              def rows = []
+              ds.getConnection().withCloseable { conn ->
+                def cs = conn.prepareCall("{call get_perf_data(?, ?, ?)}")
+                try {
+                  cs.setInt(1, id)
+                  cs.setString(2, name)
+                  cs.registerOutParameter(3, OracleTypes.CURSOR)
+                  cs.execute()
+                  def rs = (java.sql.ResultSet) cs.getObject(3)
+                  while (rs.next()) {
+                    rows << [id: rs.getInt('ID'), name: rs.getString('NAME'), status: rs.getString('STATUS')]
+                  }
+                  rs.close()
+                } finally {
+                  cs.close()
+                }
+              }
+              return JsonOutput.toJson(rows)
+        - setHeader:
+            name: Content-Type
+            constant: application/json
+
+- rest:
+    path: /health
+    get:
+      - to: direct:health
+
+- route:
+    id: health
+    from:
+      uri: direct:health
+      steps:
+        - setBody:
+            constant: '{"status":"UP"}'
+        - setHeader:
+            name: Content-Type
+            constant: application/json
