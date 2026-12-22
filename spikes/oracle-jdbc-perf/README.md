@@ -19,6 +19,18 @@ HikariCP-pooled `DataSource` and returns the resulting rows as JSON. This
 is deliberately the thinnest possible wrapper - the point is to measure
 JDBC/Oracle overhead, not add any of its own.
 
+**Why pooled, not a raw `DriverManager` connection per request:** pooling
+wasn't part of the original ask, it's a modeling choice. Without it, every
+request pays for a fresh TCP connection + auth handshake to Oracle, and at
+any real throughput that stops measuring "can the SP + pod handle load"
+and starts measuring "how fast can Oracle open and tear down connections"
+instead - a different, much lower number, and not how any real service
+talking to Oracle would be built. HikariCP is the standard pool for this.
+Pool size is configurable via `DB_POOL_SIZE` (see the GitHub Actions
+section below) so its effect on the ceiling can be explored directly
+rather than assumed away. If the no-pool number is ever wanted too, that
+would need a second route/mode - not built here.
+
 ## The stored procedure
 
 `init/01_create_perf_proc.sql` creates `get_perf_data`:
