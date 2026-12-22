@@ -1,0 +1,45 @@
+# Oracle XE + JDBC performance spike
+#
+# Goal: find out whether a single pod, constrained by Oracle XE's own
+# resource limits, can sustain 3k req/sec calling a stored procedure over
+# JDBC. This compose file is step one: just get a real Oracle XE instance
+# running locally with a simple SP to call.
+#
+# Usage:
+#   docker-compose up -d
+#   docker-compose logs -f oracle-xe   # first startup takes a few minutes
+#   ./test-proc.sh                     # sanity-check the SP via sqlplus
+#   docker-compose down -v
+
+services:
+  oracle-xe:
+    image: gvenzl/oracle-xe:21-faststart
+    container_name: oracle-jdbc-perf-xe
+    # No ARM build of Oracle XE exists (gvenzl/oracle-free, the 23ai
+    # successor, does have one, but this spike asked for XE specifically).
+    # On Apple Silicon, this needs a genuine x86_64 VM (Colima with
+    # --vm-type qemu) - Docker Desktop's default emulation, and Colima's
+    # default vz+Rosetta/binfmt, are process-level translation and crash
+    # Oracle XE's single-instance check (ORA-00442/sxecheck4). See
+    # README.md for setup. Either way, this is for proving the DB/SP/JDBC
+    # wiring works locally - throughput numbers from an emulated VM are
+    # meaningless. The actual 3k req/sec test needs real x86_64 hardware.
+    platform: linux/amd64
+    environment:
+      - ORACLE_PASSWORD=syspass123
+      - APP_USER=perfuser
+      - APP_USER_PASSWORD=perfpass123
+    ports:
+      - "1521:1521"
+    volumes:
+      - ./init:/container-entrypoint-initdb.d
+      - oracle-xe-data:/opt/oracle/oradata
+    healthcheck:
+      test: ["CMD", "healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
+
+volumes:
+  oracle-xe-data:
