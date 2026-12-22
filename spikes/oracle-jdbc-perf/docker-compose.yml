@@ -1,0 +1,78 @@
+# Oracle XE + JDBC performance spike
+#
+# Goal: find out whether a single pod, constrained by Oracle XE's own
+# resource limits, can sustain 3k req/sec calling a stored procedure over
+# JDBC. This compose file is step one: just get a real Oracle XE instance
+# running locally with a simple SP to call.
+#
+# Usage:
+#   docker-compose up -d
+#   docker-compose logs -f oracle-xe   # first startup takes a few minutes
+#   ./test-proc.sh                     # sanity-check the SP via sqlplus
+#   docker-compose down -v
+
+services:
+  oracle-xe:
+    image: gvenzl/oracle-xe:21-faststart
+    container_name: oracle-jdbc-perf-xe
+    # No ARM build of Oracle XE exists (gvenzl/oracle-free, the 23ai
+    # successor, does have one, but this spike asked for XE specifically).
+    # On Apple Silicon, this needs a genuine x86_64 VM (Colima with
+    # --vm-type qemu) - Docker Desktop's default emulation, and Colima's
+    # default vz+Rosetta/binfmt, are process-level translation and crash
+    # Oracle XE's single-instance check (ORA-00442/sxecheck4). See
+    # README.md for setup, including why that VM is fine for correctness
+    # but not for throughput numbers (cross-architecture QEMU emulation,
+    # not the same thing as "virtualized" in general - see README).
+    platform: linux/amd64
+    environment:
+      - ORACLE_PASSWORD=syspass123
+      - APP_USER=perfuser
+      - APP_USER_PASSWORD=perfpass123
+    ports:
+      - "1521:1521"
+    volumes:
+      - ./init:/container-entrypoint-initdb.d
+      - oracle-xe-data:/opt/oracle/oradata
+    healthcheck:
+      test: ["CMD", "healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
+
+  # The "pod" under test: a Camel JBang app exposing get_perf_data over
+  # HTTP (GET /perf/{id}/{name}), pooling JDBC connections via HikariCP.
+  # Multi-arch image - runs natively inside whichever docker context/VM
+  # this compose file is brought up on, no emulation needed for this part.
+  perf-api:
+    image: apache/camel-jbang:4.24.0
+    container_name: oracle-jdbc-perf-api
+    working_dir: /home/ubuntu
+    depends_on:
+      oracle-xe:
+        condition: service_healthy
+    command: >
+      run /routes/perf-api.yaml
+      --dep=org.apache.camel:camel-groovy
+      --dep=org.apache.camel:camel-platform-http
+      --dep=com.oracle.database.jdbc:ojdbc11:23.8.0.25.04
+      --dep=com.zaxxer:HikariCP:6.3.0
+    environment:
+      - DB_HOST=oracle-xe
+      - DB_USER=perfuser
+      - DB_PASSWORD=perfpass123
+      - DB_POOL_SIZE=${DB_POOL_SIZE:-20}
+    ports:
+      - "8081:8080"
+    volumes:
+      - ./routes:/routes:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+volumes:
+  oracle-xe-data:

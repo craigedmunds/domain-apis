@@ -1,0 +1,16 @@
+# Apple Silicon local-dev-only override - NOT needed on real x86_64
+# hardware (CI, the eventual perf test target).
+#
+# Usage:
+#   docker --context colima-oracle-x86 compose \
+#     -f docker-compose.yml -f docker-compose.macos.yml up -d
+#
+# C2 JIT crashes the perf-api JVM under Colima's full-system QEMU
+# emulation (SIGSEGV in LambdaFormEditor, a known QEMU/TCG <-> JIT
+# interaction issue, unrelated to Oracle). C1-only avoids it, at the cost
+# of JIT optimization - fine for correctness checks, not for measuring
+# throughput.
+services:
+  perf-api:
+    environment:
+      - JAVA_TOOL_OPTIONS=-XX:TieredStopAtLevel=1
